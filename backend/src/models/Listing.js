@@ -20,7 +20,7 @@ const listingSchema = new mongoose.Schema({
     coordinates: { type: [Number], required: true, validate: { validator: v => v.length === 2 && v[0] >= -180 && v[0] <= 180 && v[1] >= -90 && v[1] <= 90, message: 'Coordinates must be [longitude, latitude].' } },
   },
   localityName: { type: String, trim: true, maxlength: 120, default: '' },
-  status: { type: String, enum: ['active', 'sold', 'rented', 'inactive'], default: 'active', index: true },
+  status: { type: String, enum: ['active', 'reserved', 'sold', 'rented', 'inactive'], default: 'active', index: true },
   isReported: { type: Boolean, default: false, index: true },
 }, { timestamps: true, versionKey: false });
 

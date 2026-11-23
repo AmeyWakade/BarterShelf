@@ -4,7 +4,7 @@ import { useLocalSearchParams, router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Button, colors, Field } from '@/components/ui';
 import { ReportModal } from '@/components/ReportModal';
-import { blockUser, fetchChats, fetchChatMessages, getSession, postChatMessage } from '@/services/api';
+import { blockUser, fetchChats, fetchChatMessages, getSession, postChatMessage, respondToChatOffer } from '@/services/api';
 import type { ChatMessage, ChatThread } from '@/types';
 
 export default function Chat() {
@@ -16,6 +16,7 @@ export default function Chat() {
   const [amount, setAmount] = useState('');
   const [tradeItem, setTradeItem] = useState('');
   const [busy, setBusy] = useState(false);
+  const [busyOfferId, setBusyOfferId] = useState('');
   const [error, setError] = useState('');
   const [reportMessageId, setReportMessageId] = useState('');
   const currentId = getSession()?.user.id;
@@ -41,6 +42,15 @@ export default function Chat() {
     } catch (e) { Alert.alert('Could not send', e instanceof Error ? e.message : 'Try again.'); }
     finally { setBusy(false); }
   }
+  async function answerOffer(messageId: string, decision: 'accept' | 'reject') {
+    setBusyOfferId(messageId);
+    try {
+      const result = await respondToChatOffer(id ?? '', messageId, decision);
+      await load();
+      if (decision === 'accept' && result.transaction) router.push({ pathname: '/transaction/[id]', params: { id: String(result.transaction._id ?? result.transaction.id) } });
+    } catch (e) { Alert.alert('Could not update offer', e instanceof Error ? e.message : 'Please try again.'); }
+    finally { setBusyOfferId(''); }
+  }
   function blockConversationUser() {
     if (!other) return;
     Alert.alert('Block this user?', 'They will no longer see your listings or send messages to you, and you will not see their listings.', [
@@ -64,8 +74,17 @@ export default function Chat() {
     <FlatList style={{ flex: 1 }} data={messages} keyExtractor={message => message.id} contentContainerStyle={{ padding: 16, gap: 9 }} renderItem={({ item }) => {
       const senderId = typeof item.senderId === 'string' ? item.senderId : item.senderId.id;
       const mine = senderId === currentId;
-      return <Pressable onLongPress={() => { if (!mine) setReportMessageId(item.id); }} delayLongPress={450} accessibilityHint={mine ? undefined : 'Long press to report this message'} style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: '84%', padding: 13, borderRadius: 17, backgroundColor: mine ? colors.green : colors.white }}>
-        <Text style={{ color: mine ? colors.white : colors.ink, fontSize: 14 }}>{item.kind === 'offer' ? `💌 ${item.offer?.type === 'cash' ? `Cash offer ₹${item.offer.amount?.toLocaleString('en-IN')}` : `Trade for ${item.offer?.itemDescription}`} · ` : ''}{item.text}</Text>
+      const isOffer = item.kind !== 'text';
+      return <Pressable onLongPress={() => { if (!mine) setReportMessageId(item.id); }} delayLongPress={450} accessibilityHint={mine ? undefined : 'Long press to report this message'} style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: '88%', padding: 13, borderRadius: 17, backgroundColor: mine ? colors.green : colors.white }}>
+        {isOffer ? <>
+          <Text style={{ color: mine ? colors.white : colors.green, fontWeight: '900', fontSize: 11, marginBottom: 5 }}>💌 {item.offer?.type === 'cash' ? `CASH OFFER · ₹${item.offer.amount?.toLocaleString('en-IN')}` : `TRADE OFFER · ${item.offer?.itemDescription ?? ''}`}</Text>
+          <Text style={{ color: mine ? colors.white : colors.ink, fontSize: 14 }}>{item.text}</Text>
+          {item.offer?.status && item.offer.status !== 'pending' ? <Text style={{ marginTop: 8, color: mine ? '#e4f4ca' : colors.muted, fontWeight: '800', fontSize: 11 }}>{item.offer.status.toUpperCase()}</Text> : null}
+          {isOffer && !mine && item.offer?.status !== 'accepted' && item.offer?.status !== 'rejected' && chat?.listing.ownerId === currentId ? <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+            <Pressable disabled={Boolean(busyOfferId)} onPress={() => void answerOffer(item.id, 'accept')} style={{ backgroundColor: colors.lime, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9, opacity: busyOfferId ? 0.6 : 1 }}><Text style={{ color: colors.green, fontSize: 11, fontWeight: '900' }}>{busyOfferId === item.id ? 'Working…' : 'Accept'}</Text></Pressable>
+            <Pressable disabled={Boolean(busyOfferId)} onPress={() => void answerOffer(item.id, 'reject')} style={{ backgroundColor: '#f3e6e1', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9, opacity: busyOfferId ? 0.6 : 1 }}><Text style={{ color: colors.alertText, fontSize: 11, fontWeight: '900' }}>Reject</Text></Pressable>
+          </View> : null}
+        </> : <Text style={{ color: mine ? colors.white : colors.ink, fontSize: 14 }}>{item.text}</Text>}
       </Pressable>;
     }} ListEmptyComponent={<Text style={{ textAlign: 'center', color: colors.muted, marginTop: 25 }}>Say hello and start a neighborly conversation.</Text>} />
     <View style={{ padding: 13, backgroundColor: colors.white, borderTopWidth: 1, borderColor: colors.line }}>

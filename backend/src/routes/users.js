@@ -8,6 +8,10 @@ import { Chat } from '../models/Chat.js';
 import { Message } from '../models/Message.js';
 import { Transaction } from '../models/Transaction.js';
 import { Report } from '../models/Report.js';
+import { Review } from '../models/Review.js';
+import { SavedSearch } from '../models/SavedSearch.js';
+import { ListingView } from '../models/ListingView.js';
+import { Dispute } from '../models/Dispute.js';
 import { DeletionRequest } from '../models/DeletionRequest.js';
 import { requireAuth } from '../middleware/auth.js';
 import { deleteStoredImages } from './uploads.js';
@@ -37,6 +41,10 @@ router.delete('/account', requireAuth, async (req, res) => {
       await Chat.deleteMany({ participants: userId }, { session });
       await Transaction.deleteMany({ $or: [{ buyerId: userId }, { sellerId: userId }, { listingId: { $in: listingIds } }] }, { session });
       await Report.deleteMany({ reporterId: userId }, { session });
+      await Review.deleteMany({ $or: [{ reviewerId: userId }, { sellerId: userId }] }, { session });
+      await SavedSearch.deleteMany({ userId }, { session });
+      await ListingView.deleteMany({ $or: [{ viewerId: userId }, { sellerId: userId }] }, { session });
+      await Dispute.deleteMany({ $or: [{ complainantId: userId }, { accusedId: userId }] }, { session });
       await Report.deleteMany({ targetId: { $in: listingIds }, targetType: 'listing' }, { session });
       await Report.deleteMany({ targetId: { $in: messageIds }, targetType: 'chat_message' }, { session });
       await User.updateMany({ blockedUsers: userId }, { $pull: { blockedUsers: userId } }, { session });
@@ -63,6 +71,29 @@ router.get('/blocked', requireAuth, async (req, res) => {
 router.delete('/block/:userId', requireAuth, async (req, res) => {
   const { userId } = z.object({ userId: objectId }).parse(req.params);
   await User.updateOne({ _id: req.user.id }, { $pull: { blockedUsers: userId } });
+  res.status(204).end();
+});
+
+router.get('/search', requireAuth, async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 60) : '';
+  if (query.length < 2) return res.json({ users: [] });
+  const usersBlockingMe = await User.distinct('_id', { blockedUsers: req.user.id });
+  const excluded = [...new Set([...(req.user.blockedUsers ?? []).map(String), ...usersBlockingMe.map(String), String(req.user.id)])];
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const users = await User.find({ _id: { $nin: excluded }, username: new RegExp(escaped, 'i') }).select('username role vendorVerified location.localityName').limit(20).lean();
+  res.json({ users: users.map(user => ({ id: String(user._id), username: user.username, role: user.role, vendorVerified: user.vendorVerified, localityName: user.location?.localityName ?? '' })) });
+});
+
+const expoTokenSchema = z.string().regex(/^(?:Exponent|Expo)PushToken\[[A-Za-z0-9_-]+\]$/).max(128);
+router.post('/push-token', requireAuth, async (req, res) => {
+  const { token } = z.object({ token: expoTokenSchema }).parse(req.body);
+  await User.updateOne({ _id: req.user.id }, { $addToSet: { expoPushTokens: token } });
+  res.status(204).end();
+});
+
+router.delete('/push-token', requireAuth, async (req, res) => {
+  const { token } = z.object({ token: expoTokenSchema }).parse(req.body);
+  await User.updateOne({ _id: req.user.id }, { $pull: { expoPushTokens: token } });
   res.status(204).end();
 });
 

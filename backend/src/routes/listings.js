@@ -3,6 +3,9 @@ import { z } from 'zod';
 import { Listing } from '../models/Listing.js';
 import { User } from '../models/User.js';
 import { requireAuth } from '../middleware/auth.js';
+import { deleteListingImages } from './uploads.js';
+import { notifyMatchingSavedSearches } from '../services/savedSearchNotifier.js';
+import { ListingView } from '../models/ListingView.js';
 
 const router = Router();
 const listingInput = z.object({
@@ -17,6 +20,16 @@ const listingInput = z.object({
   if (item.transactionTypes.includes('rent') && !item.rentalDetails) context.addIssue({ code: 'custom', message: 'Rental listings need a daily price.', path: ['rentalDetails'] });
 });
 const queryNumber = (value, fallback, min, max) => { const n = Number(value ?? fallback); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback; };
+const DEFAULT_HUB = { latitude: 18.5204, longitude: 73.8567 }; // Pune fallback for clients without a usable GPS fix.
+function coordinate(queryValue, savedValue, minimum, maximum, fallback) {
+  const candidates = [queryValue, savedValue];
+  for (const candidate of candidates) {
+    if (candidate === undefined || candidate === null || candidate === '') continue;
+    const value = Number(candidate);
+    if (Number.isFinite(value) && value >= minimum && value <= maximum) return value;
+  }
+  return fallback;
+}
 
 router.post('/', requireAuth, async (req, res) => {
   const batch = Array.isArray(req.body) ? req.body : [req.body];
@@ -25,14 +38,18 @@ router.post('/', requireAuth, async (req, res) => {
   const inputs = batch.map((value, index) => { try { return listingInput.parse(value); } catch (error) { error.message = `Listing ${index + 1}: ${error.message}`; throw error; } });
   const docs = inputs.map(item => ({ ...item, ownerId: req.user.id, location: { type: 'Point', coordinates: [item.location.longitude, item.location.latitude] }, localityName: item.location.localityName }));
   const listings = await Listing.insertMany(docs, { ordered: true });
+  for (const listing of listings) {
+    setImmediate(() => { void notifyMatchingSavedSearches(listing).catch(error => console.error('Saved-search notification check failed:', error)); });
+  }
   res.status(201).json({ listings, count: listings.length });
 });
 
 router.get('/nearby', requireAuth, async (req, res) => {
-  const lat = Number(req.query.lat ?? req.user.location?.latitude);
-  const lng = Number(req.query.lng ?? req.user.location?.longitude);
-  if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) return res.status(400).json({ error: 'Provide valid lat and lng coordinates.' });
+  const lat = coordinate(req.query.lat, req.user.location?.latitude, -90, 90, DEFAULT_HUB.latitude);
+  const lng = coordinate(req.query.lng, req.user.location?.longitude, -180, 180, DEFAULT_HUB.longitude);
   const radiusKm = queryNumber(req.query.radius, req.user.radiusPreference, 1, 10);
+  const limit = Math.floor(queryNumber(req.query.limit, 20, 1, 100));
+  const skip = Math.floor(queryNumber(req.query.skip, 0, 0, 1_000_000));
   const usersBlockingMe = await User.distinct('_id', { blockedUsers: req.user.id });
   const excludedOwners = [...new Set([...(req.user.blockedUsers ?? []).map(String), ...usersBlockingMe.map(String)])];
   const filter = { status: 'active', ownerId: { $nin: excludedOwners }, location: { $near: { $geometry: { type: 'Point', coordinates: [lng, lat] }, $maxDistance: radiusKm * 1000 } } };
@@ -44,8 +61,10 @@ router.get('/nearby', requireAuth, async (req, res) => {
     const pattern = new RegExp(escaped, 'i');
     filter.$or = [{ title: pattern }, { category: pattern }, { description: pattern }];
   }
-  const results = await Listing.find(filter).populate('ownerId', 'username role vendorVerified').limit(queryNumber(req.query.limit, 60, 1, 100)).lean();
-  res.json({ listings: results.map(item => ({ ...item, distanceKm: haversineKm(lat, lng, item.location.coordinates[1], item.location.coordinates[0]) })), radiusKm });
+  const page = await Listing.find(filter).populate('ownerId', 'username role vendorVerified').skip(skip).limit(limit + 1).lean();
+  const hasMore = page.length > limit;
+  const results = hasMore ? page.slice(0, limit) : page;
+  res.json({ listings: results.map(item => ({ ...item, distanceKm: haversineKm(lat, lng, item.location.coordinates[1], item.location.coordinates[0]) })), radiusKm, limit, skip, hasMore, nextSkip: hasMore ? skip + results.length : null });
 });
 
 router.get('/mine', requireAuth, async (req, res) => {
@@ -58,13 +77,15 @@ router.get('/:id', requireAuth, async (req, res) => {
   const excludedOwners = [...new Set([...(req.user.blockedUsers ?? []).map(String), ...usersBlockingMe.map(String)])];
   const listing = await Listing.findOne({ _id: req.params.id, status: 'active', ownerId: { $nin: excludedOwners } }).populate('ownerId', 'username role vendorVerified').lean();
   if (!listing) return res.status(404).json({ error: 'Listing is no longer available.' });
-  res.json({ listing });
-});
-
-router.patch('/:id/status', requireAuth, async (req, res) => {
-  const { status } = z.object({ status: z.enum(['active', 'sold', 'rented', 'inactive']) }).parse(req.body);
-  const listing = await Listing.findOneAndUpdate({ _id: req.params.id, ownerId: req.user.id }, { status }, { new: true, runValidators: true });
-  if (!listing) return res.status(404).json({ error: 'Listing not found.' });
+  if (String(listing.ownerId?._id ?? listing.ownerId) !== String(req.user.id)) {
+    try {
+      await ListingView.updateOne(
+        { listingId: listing._id, viewerId: req.user.id, day: new Date().toISOString().slice(0, 10) },
+        { $setOnInsert: { sellerId: listing.ownerId?._id ?? listing.ownerId } },
+        { upsert: true },
+      );
+    } catch (error) { if (error.code !== 11000) throw error; }
+  }
   res.json({ listing });
 });
 
@@ -73,6 +94,25 @@ router.patch('/mine/preferences', requireAuth, async (req, res) => {
   req.user.radiusPreference = radiusPreference;
   await req.user.save();
   res.json({ radiusPreference: req.user.radiusPreference });
+});
+
+router.patch('/:id/status', requireAuth, async (req, res) => {
+  const { status } = z.object({ status: z.enum(['active', 'sold', 'rented', 'inactive']) }).parse(req.body);
+  const current = await Listing.findOne({ _id: req.params.id, ownerId: req.user.id });
+  if (!current) return res.status(404).json({ error: 'Listing not found.' });
+  const images = status === 'sold' ? [...(current.images ?? [])] : [];
+  await deleteListingImages(images, req.user.id);
+  const listing = await Listing.findOneAndUpdate({ _id: req.params.id, ownerId: req.user.id }, { status, ...(images.length ? { images: [] } : {}) }, { new: true, runValidators: true });
+  if (!listing) return res.status(404).json({ error: 'Listing not found.' });
+  res.json({ listing });
+});
+
+router.delete('/:id', requireAuth, async (req, res) => {
+  const listing = await Listing.findOne({ _id: req.params.id, ownerId: req.user.id }).select('_id images');
+  if (!listing) return res.status(404).json({ error: 'Listing not found.' });
+  await deleteListingImages(listing.images ?? [], req.user.id);
+  await Listing.deleteOne({ _id: listing._id, ownerId: req.user.id });
+  res.status(204).end();
 });
 
 export function haversineKm(lat1, lon1, lat2, lon2) {

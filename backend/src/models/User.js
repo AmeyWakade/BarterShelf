@@ -9,13 +9,29 @@ const pointSchema = new mongoose.Schema({
 const userSchema = new mongoose.Schema({
   username: { type: String, required: true, trim: true, minlength: 2, maxlength: 40 },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 254 },
-  passwordHash: { type: String, required: true, select: false },
+  passwordHash: { type: String, select: false },
+  isVerified: { type: Boolean, default: false, index: true },
+  otpCode: { type: String, select: false },
+  otpExpiresAt: { type: Date, select: false },
+  otpAttempts: { type: Number, default: 0, min: 0, select: false },
+  otpPurpose: { type: String, enum: ['verify_email', 'reset_password'], select: false },
+  refreshToken: { type: String, select: false },
+  authProviders: { type: [String], enum: ['password', 'google', 'apple'], default: ['password'] },
   role: { type: String, enum: ['buyer', 'individual_seller', 'vendor'], default: 'buyer', required: true },
+  isAdmin: { type: Boolean, default: false, index: true },
+  isBanned: { type: Boolean, default: false, index: true },
+  bannedAt: { type: Date, default: null },
   vendorVerified: { type: Boolean, default: false },
+  averageRating: { type: Number, min: 0, max: 5, default: 0 },
+  reviewCount: { type: Number, min: 0, default: 0 },
   location: { type: pointSchema, default: undefined },
   radiusPreference: { type: Number, min: 1, max: 10, default: 3 },
   blockedUsers: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], default: [] },
+  expoPushTokens: { type: [{ type: String, trim: true, maxlength: 128 }], default: [] },
 }, { timestamps: true, versionKey: false });
 
-userSchema.set('toJSON', { transform: (_doc, ret) => { delete ret.passwordHash; return ret; } });
+userSchema.set('toJSON', { transform: (_doc, ret) => {
+  for (const key of ['passwordHash', 'otpCode', 'otpExpiresAt', 'otpAttempts', 'otpPurpose', 'refreshToken']) delete ret[key];
+  return ret;
+} });
 export const User = mongoose.model('User', userSchema);

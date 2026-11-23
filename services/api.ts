@@ -1,29 +1,41 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as SecureStore from 'expo-secure-store';
 import Constants from 'expo-constants';
 import type { AppUser, BundleMatch, ChatMessage, ChatThread, Listing, ListingDraft, NeighborhoodLocation, RequestedBundleItem, SalesSummary, UserRole } from '@/types';
 
 function getApiUrl(): string {
   if (Constants.expoConfig?.extra?.apiUrl) return Constants.expoConfig.extra.apiUrl as string;
-  if (process.env.EXPO_PUBLIC_API_URL) return process.env.EXPO_PUBLIC_API_URL;
   const hostUri = Constants.expoConfig?.hostUri;
   if (hostUri) {
     const hostIp = hostUri.split(':')[0];
     if (hostIp) return `http://${hostIp}:4000/api`;
   }
-  return 'http://192.168.0.106:4000/api';
+  if (process.env.EXPO_PUBLIC_API_URL) return process.env.EXPO_PUBLIC_API_URL;
+  return 'http://192.168.1.33:4000/api';
 }
 const API_URL = getApiUrl();
 export function getPublicWebUrl(path: '/privacy-policy' | '/delete-account') {
   return `${API_URL.replace(/\/api\/?$/, '')}${path}`;
 }
 const SESSION_KEY = 'bartershelf.session.v1';
-type Session = { token: string; user: AppUser };
+const ACCESS_TOKEN_KEY = 'bartershelf.access-token.v1';
+const REFRESH_TOKEN_KEY = 'bartershelf.refresh-token.v1';
+type Session = { token: string; refreshToken: string; user: AppUser };
 let session: Session | null = null;
+let refreshing: Promise<boolean> | null = null;
 export class ApiError extends Error { constructor(message: string, public status = 0) { super(message); this.name = 'ApiError'; } }
 
 export async function restoreSession(): Promise<Session | null> {
-  const stored = await AsyncStorage.getItem(SESSION_KEY);
-  session = stored ? JSON.parse(stored) as Session : null;
+  const [accessToken, refreshToken, stored] = await Promise.all([
+    SecureStore.getItemAsync(ACCESS_TOKEN_KEY), SecureStore.getItemAsync(REFRESH_TOKEN_KEY), AsyncStorage.getItem(SESSION_KEY),
+  ]);
+  const previous = stored ? JSON.parse(stored) as Partial<Session> : null;
+  const migratedAccess = accessToken ?? previous?.token;
+  const migratedRefresh = refreshToken ?? previous?.refreshToken;
+  session = previous?.user && migratedAccess && migratedRefresh ? { token: migratedAccess, refreshToken: migratedRefresh, user: previous.user } : null;
+  if (session) await storeTokens(session.token, session.refreshToken);
+  else await Promise.all([SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY), SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY)]);
+  if (stored) await AsyncStorage.removeItem(SESSION_KEY);
   if (session) {
     try { const result = await request<{ user: AppUser }>('/auth/me'); session.user = result.user; await persistSession(); }
     catch (error) { if (error instanceof ApiError && error.status === 401) await clearSession(); }
@@ -31,11 +43,30 @@ export async function restoreSession(): Promise<Session | null> {
   return session;
 }
 export function getSession() { return session; }
-export async function persistSession() { if (session) await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(session)); }
-export async function clearSession() { session = null; await AsyncStorage.removeItem(SESSION_KEY); }
+async function storeTokens(accessToken: string, refreshToken: string) {
+  await Promise.all([SecureStore.setItemAsync(ACCESS_TOKEN_KEY, accessToken), SecureStore.setItemAsync(REFRESH_TOKEN_KEY, refreshToken)]);
+}
+export async function persistSession() {
+  if (session) await Promise.all([storeTokens(session.token, session.refreshToken), AsyncStorage.setItem(SESSION_KEY, JSON.stringify({ user: session.user }))]);
+}
+export async function clearSession() {
+  session = null;
+  await Promise.all([SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY), SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY), AsyncStorage.removeItem(SESSION_KEY)]);
+}
+export async function refreshCurrentUser() {
+  if (!session) return null;
+  const result = await request<{ user: AppUser }>('/auth/me');
+  session.user = result.user;
+  await persistSession();
+  return result.user;
+}
 export async function deleteAccount() {
   await request('/users/account', { method: 'DELETE' });
   await clearSession();
+}
+export async function signOutSession() {
+  try { if (session) await request('/auth/logout', { method: 'POST' }); }
+  finally { await clearSession(); }
 }
 export async function blockUser(userId: string) {
   await request('/users/block', { method: 'POST', body: JSON.stringify({ userId }) });
@@ -47,27 +78,111 @@ export async function fetchBlockedUsers() {
 export async function unblockUser(userId: string) {
   await request(`/users/block/${encodeURIComponent(userId)}`, { method: 'DELETE' });
 }
+export async function saveExpoPushToken(token: string) {
+  await request('/users/push-token', { method: 'POST', body: JSON.stringify({ token }) });
+}
+export async function removeExpoPushToken(token: string) {
+  await request('/users/push-token', { method: 'DELETE', body: JSON.stringify({ token }) });
+}
 export type ReportReason = 'spam' | 'scam' | 'inappropriate_content' | 'offensive';
 export async function submitReport(targetId: string, targetType: 'listing' | 'chat_message', reason: ReportReason) {
   return request<{ reportId: string; status: 'pending' }>('/reports', { method: 'POST', body: JSON.stringify({ targetId, targetType, reason }) });
 }
+export interface AdminReport {
+  id: string;
+  targetId: string;
+  targetType: 'listing' | 'chat_message';
+  reason: ReportReason;
+  createdAt: string;
+  reporter: { id: string; username: string } | null;
+  target: Record<string, any> | null;
+}
+export async function fetchPendingAdminReports() {
+  return request<{ reports: AdminReport[] }>('/admin/reports');
+}
+export async function moderateReport(id: string, action: { status?: 'reviewed' | 'dismissed'; banUser?: boolean }) {
+  return request<{ reportId: string; status: string; action: string; bannedUserId: string | null; deletedListingCount: number }>(`/admin/reports/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(action) });
+}
+export async function submitReview(transactionId: string, rating: number, comment: string) {
+  return request<{ review: { id: string; rating: number; comment: string; createdAt: string } }>('/reviews', { method: 'POST', body: JSON.stringify({ transactionId, rating, comment }) });
+}
+export async function fetchMyTransactionReview(transactionId: string) {
+  return request<{ review: { id: string; rating: number; comment: string; createdAt: string } | null }>(`/reviews/transaction/${encodeURIComponent(transactionId)}`);
+}
+export interface SavedSearchRecord { id: string; query: string; category: string; maxDistance: number; active: boolean; location: NeighborhoodLocation; createdAt: string }
+export async function fetchSavedSearches() { return request<{ searches: SavedSearchRecord[] }>('/saved-searches'); }
+export async function createSavedSearch(input: { query: string; category: string; maxDistance: number; location: NeighborhoodLocation }) {
+  return request<{ search: SavedSearchRecord }>('/saved-searches', { method: 'POST', body: JSON.stringify(input) });
+}
+export async function setSavedSearchActive(id: string, active: boolean) {
+  return request<{ search: SavedSearchRecord }>(`/saved-searches/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ active }) });
+}
+export async function deleteSavedSearch(id: string) { await request(`/saved-searches/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
+export interface SellerAnalytics { totalListingViews: number; activeChatsInitiated: number; completedTransactions: number; totalEarnings: number; activeListings: number; trends: { day: string; views: number; sales: number; transactions: number }[] }
+export async function fetchSellerAnalytics() { return request<SellerAnalytics>('/sellers/analytics'); }
+export async function fetchMyTransactions() { return request<{ transactions: Record<string, any>[] }>('/transactions/mine'); }
+export async function createDispute(input: { transactionId: string; reason: string; evidenceImages: string[] }) {
+  return request<{ dispute: Record<string, any> }>('/disputes', { method: 'POST', body: JSON.stringify(input) });
+}
+export async function fetchMyDisputes() { return request<{ disputes: Record<string, any>[] }>('/disputes/mine'); }
+export async function fetchAdminDisputes() { return request<{ disputes: Record<string, any>[] }>('/admin/disputes'); }
+export async function moderateDispute(id: string, status: 'under_review' | 'resolved', resolutionNote = '') {
+  return request<{ dispute: { id: string; status: string; resolutionNote: string; resolvedAt: string | null } }>(`/admin/disputes/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ status, resolutionNote }) });
+}
 
-async function request<T>(path: string, options: RequestInit = {}, authenticated = true): Promise<T> {
+async function refreshAccessToken(): Promise<boolean> {
+  if (!session?.refreshToken) return false;
+  if (!refreshing) refreshing = (async () => {
+    try {
+      const response = await fetch(`${API_URL}/auth/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken: session?.refreshToken }) });
+      if (!response.ok) return false;
+      const tokens = await response.json() as { accessToken?: string; token?: string; refreshToken?: string };
+      if (!tokens.refreshToken || !(tokens.accessToken ?? tokens.token)) return false;
+      session = { ...session!, token: tokens.accessToken ?? tokens.token!, refreshToken: tokens.refreshToken };
+      await persistSession();
+      return true;
+    } catch { return false; }
+    finally { refreshing = null; }
+  })();
+  return refreshing;
+}
+async function request<T>(path: string, options: RequestInit = {}, authenticated = true, retry = true): Promise<T> {
   let response: Response;
-  try {
-    response = await fetch(`${API_URL}${path}`, { ...options, headers: { ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), ...(authenticated && session ? { Authorization: `Bearer ${session.token}` } : {}), ...options.headers } });
-  } catch { throw new ApiError(`Cannot reach BarterShelf API at ${API_URL}. Check the backend is running and set expo.extra.apiUrl to your computer's LAN IP for a physical phone.`); }
+  const send = () => fetch(`${API_URL}${path}`, { ...options, headers: { ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), ...(authenticated && session ? { Authorization: `Bearer ${session.token}` } : {}), ...options.headers } });
+  try { response = await send(); }
+  catch { throw new ApiError(`Cannot reach BarterShelf API at ${API_URL}. Check the backend is running and set expo.extra.apiUrl to your computer's LAN IP for a physical phone.`); }
+  if (response.status === 401 && authenticated && retry && path !== '/auth/refresh' && await refreshAccessToken()) {
+    try { response = await send(); }
+    catch { throw new ApiError(`Cannot reach BarterShelf API at ${API_URL}. Check the backend is running and set expo.extra.apiUrl to your computer's LAN IP for a physical phone.`); }
+  } else if (response.status === 401 && authenticated && retry && path !== '/auth/refresh') {
+    await clearSession();
+  }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new ApiError(payload.error ?? `Request failed (${response.status}).`, response.status);
   return payload as T;
 }
-function setSession(value: Session) { session = value; return AsyncStorage.setItem(SESSION_KEY, JSON.stringify(value)); }
+function setSession(value: Session) { session = value; return persistSession(); }
 
-export async function signUp(input: { username: string; email: string; password: string; role: UserRole }): Promise<AppUser> {
-  const result = await request<Session>('/auth/register', { method: 'POST', body: JSON.stringify(input) }, false); await setSession(result); return result.user;
+export async function signUp(input: { username: string; email: string; password: string; role: UserRole }): Promise<{ email: string }> {
+  const result = await request<{ email: string }>('/auth/register', { method: 'POST', body: JSON.stringify(input) }, false); return result;
 }
 export async function signIn(email: string, password: string): Promise<AppUser> {
   const result = await request<Session>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }, false); await setSession(result); return result.user;
+}
+export async function verifyEmailCode(email: string, otp: string): Promise<AppUser> {
+  const result = await request<Session>('/auth/verify-otp', { method: 'POST', body: JSON.stringify({ email, otp }) }, false); await setSession(result); return result.user;
+}
+export async function resendVerificationCode(email: string) {
+  return request<{ message: string }>('/auth/resend-verification', { method: 'POST', body: JSON.stringify({ email }) }, false);
+}
+export async function requestPasswordReset(email: string) {
+  return request<{ message: string }>('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }, false);
+}
+export async function resetPassword(email: string, otp: string, newPassword: string) {
+  return request<{ message: string }>('/auth/reset-password', { method: 'POST', body: JSON.stringify({ email, otp, newPassword }) }, false);
+}
+export async function signInWithProvider(provider: 'google' | 'apple', idToken: string, role: UserRole = 'buyer'): Promise<AppUser> {
+  const result = await request<Session>(`/auth/oauth/${provider}`, { method: 'POST', body: JSON.stringify({ idToken, role }) }, false); await setSession(result); return result.user;
 }
 export async function updateNeighborhood(location: NeighborhoodLocation) {
   if (!session) throw new ApiError('Sign in to save your neighborhood.');
@@ -79,10 +194,14 @@ export async function updateRadiusPreference(radiusPreference: number) {
   session.user.radiusPreference = radiusPreference; await persistSession();
 }
 
+export async function fetchNearbyListingsPage(location: NeighborhoodLocation, radius: number, filters: { condition?: string; transactionType?: string; q?: string }, limit = 20, skip = 0) {
+  const query = new URLSearchParams({ lat: String(location.latitude), lng: String(location.longitude), radius: String(radius), limit: String(limit), skip: String(skip), ...Object.fromEntries(Object.entries(filters).filter(([, value]) => Boolean(value)) as [string, string][]) });
+  const result = await request<{ listings: Record<string, unknown>[]; hasMore: boolean; nextSkip: number | null }>(`/listings/nearby?${query}`);
+  return { ...result, listings: result.listings.map(normalizeListing) };
+}
 export async function fetchNearbyListings(location: NeighborhoodLocation, radius: number, filters: { condition?: string; transactionType?: string; q?: string }) {
-  const query = new URLSearchParams({ lat: String(location.latitude), lng: String(location.longitude), radius: String(radius), ...Object.fromEntries(Object.entries(filters).filter(([, value]) => Boolean(value)) as [string, string][]) });
-  const result = await request<{ listings: Record<string, unknown>[] }>(`/listings/nearby?${query}`);
-  return result.listings.map(normalizeListing);
+  const page = await fetchNearbyListingsPage(location, radius, filters, 100, 0);
+  return page.listings;
 }
 export async function fetchMyListings() { const result = await request<{ listings: Record<string, unknown>[] }>('/listings/mine'); return result.listings.map(normalizeListing); }
 export async function updateListingStatus(id: string,status: Listing['status']) { const result=await request<{listing:Record<string,unknown>}>(`/listings/${id}/status`,{method:'PATCH',body:JSON.stringify({status})});return normalizeListing(result.listing); }
@@ -98,9 +217,13 @@ export async function fetchSalesSummary(): Promise<SalesSummary> {
   const result = await request<SalesSummary & { transactions: (SalesSummary['transactions'][number] & { _id?: string; id?: string })[] }>('/transactions/sales');
   return { ...result, transactions: result.transactions.map(item => ({ ...item, id: item.id ?? (item as SalesSummary['transactions'][number] & {_id?:string})._id ?? '' })) };
 }
-export async function approveTransaction(id:string){return request(`/transactions/${id}/approve`,{method:'PATCH',body:'{}'});}
-export async function completeTransaction(id: string) { return request(`/transactions/${id}/complete`, { method: 'PATCH', body: '{}' }); }
+export async function approveTransaction(id:string){return request<{transaction:Record<string,any>}>(`/transactions/${id}/approve`,{method:'PATCH',body:'{}'});}
+export async function completeTransaction(id: string) { return request<{transaction:Record<string,any>}>(`/transactions/${id}/complete`, { method: 'PATCH', body: '{}' }); }
 export async function startTransaction(listingId: string, type: 'sale' | 'rental', days?: number) { return request('/transactions', { method: 'POST', body: JSON.stringify({ listingId, type, days }) }); }
+export async function getTransaction(id: string) { return request<{ transaction: Record<string, any> }>(`/transactions/${encodeURIComponent(id)}`); }
+export async function setRentalDepositState(id: string, state: 'held_in_escrow' | 'refunded_to_buyer' | 'deducted_for_damage') {
+  return request<{ transaction: Record<string, any> }>(`/transactions/${encodeURIComponent(id)}/deposit`, { method: 'PATCH', body: JSON.stringify({ state }) });
+}
 export async function fetchChats(): Promise<ChatThread[]> {
   const result = await request<{ chats: Record<string, any>[] }>('/chats');
   return result.chats.map(chat => ({ id: String(chat._id ?? chat.id), listing: { id: String(chat.listingId?._id ?? ''), title: chat.listingId?.title ?? 'Listing', images: chat.listingId?.images ?? [], ownerId: String(chat.listingId?.ownerId ?? '') }, participants: (chat.participants ?? []).map((person: Record<string, any>) => ({ id: String(person._id), username: person.username, role: person.role, vendorVerified: person.vendorVerified })), lastMessage: chat.lastMessage ?? '', updatedAt: chat.updatedAt }));
@@ -114,7 +237,10 @@ export async function fetchChatMessages(chatId: string): Promise<ChatMessage[]> 
   return result.messages.map(message => ({ id: String(message._id), chatId: String(message.chatId), senderId: message.senderId?._id ? { id: String(message.senderId._id), username: message.senderId.username } : String(message.senderId), text: message.text, kind: message.kind, offer: message.offer, createdAt: message.createdAt }));
 }
 export async function postChatMessage(chatId: string, text: string, offer?: ChatMessage['offer']) {
-  return request(`/chats/${chatId}/messages`, { method: 'POST', body: JSON.stringify({ text, kind: offer ? 'offer' : 'text', offer }) });
+  return request<{message: Record<string, any>}>(`/chats/${chatId}/messages`, { method: 'POST', body: JSON.stringify({ text, kind: offer ? offer.type === 'cash' ? 'cash_offer' : 'trade_offer' : 'text', offer }) });
+}
+export async function respondToChatOffer(chatId: string, messageId: string, decision: 'accept' | 'reject') {
+  return request<{ message: Record<string, any>; transaction?: Record<string, any> }>(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/response`, { method: 'POST', body: JSON.stringify({ decision }) });
 }
 export async function findBundles(requestedItems: RequestedBundleItem[], location: NeighborhoodLocation, radius: number) {
   const result = await request<{ matches: (Omit<BundleMatch, 'matchedItems'> & { matchedItems: { requestedItem: RequestedBundleItem; listing: Record<string, unknown>; score: number }[] })[]; radiusKm: number; requestedCount: number }>('/bundle-match', { method: 'POST', body: JSON.stringify({ requestedItems, latitude: location.latitude, longitude: location.longitude, radius }) });

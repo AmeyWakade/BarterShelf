@@ -12,6 +12,9 @@ backend/uploads/
 .env.*
 !.env.example
 backend/.env
+.idea/
+android/local.properties
+android/app/debug.keystore
 .expo/
 dist/
 web-build/

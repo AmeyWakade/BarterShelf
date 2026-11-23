@@ -5,12 +5,20 @@ export async function requireAuth(req, res, next) {
   try {
     const token = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
     if (!token) return res.status(401).json({ error: 'Authentication required.' });
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(payload.sub).select('_id username email role vendorVerified location radiusPreference blockedUsers');
+    const payload = jwt.verify(token, process.env.JWT_SECRET, { issuer: 'bartershelf-api', audience: 'bartershelf-mobile' });
+    if (payload.typ === 'refresh') return res.status(401).json({ error: 'Use an access token for this request.' });
+    const user = await User.findById(payload.sub).select('_id username email role isVerified isAdmin isBanned vendorVerified averageRating reviewCount location radiusPreference blockedUsers');
     if (!user) return res.status(401).json({ error: 'Account no longer exists.' });
+    if (user.isBanned) return res.status(403).json({ error: 'This account has been suspended. Contact BarterShelf support if you think this is a mistake.' });
+    if (user.isVerified === false) return res.status(403).json({ error: 'Verify your email before using BarterShelf.' });
     req.user = user;
     next();
   } catch {
     return res.status(401).json({ error: 'Your session is invalid or expired. Please sign in again.' });
   }
+}
+
+export function requireAdmin(req, res, next) {
+  if (!req.user?.isAdmin) return res.status(403).json({ error: 'Administrator access required.' });
+  next();
 }

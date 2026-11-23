@@ -88,6 +88,40 @@ export async function deleteStoredImages(urls, ownerId) {
   if (results.some(result => !['ok', 'not found'].includes(result?.result))) throw new Error('Some listing photos could not be removed from image storage.');
 }
 
+/** Delete only one listing's assets (unlike account deletion, which purges the owner's full folder). */
+export async function deleteListingImages(urls, ownerId) {
+  const uniqueUrls = [...new Set(urls)].filter(value => typeof value === 'string');
+  const localFiles = [];
+  const publicIds = [];
+  for (const value of uniqueUrls) {
+    let url;
+    try { url = new URL(value); } catch { continue; }
+    const localPrefix = `/uploads/${ownerId}/`;
+    if (url.pathname.startsWith(localPrefix)) {
+      const filename = url.pathname.slice(localPrefix.length);
+      if (/^[0-9a-f-]{36}\.(avif|gif|heic|heif|jpe?g|png|webp)$/i.test(filename)) localFiles.push(path.join(localUploadsDirectory, ownerId, filename));
+      continue;
+    }
+    const marker = '/image/upload/';
+    const markerIndex = url.pathname.indexOf(marker);
+    if (markerIndex < 0) continue;
+    const parts = url.pathname.slice(markerIndex + marker.length).split('/');
+    const versionIndex = parts.findIndex(part => /^v\d+$/.test(part));
+    if (versionIndex >= 0) parts.splice(0, versionIndex + 1);
+    else while (parts.length && /^[a-z]\_[a-z0-9_,.-]+$/i.test(parts[0])) parts.shift();
+    const publicId = parts.join('/').replace(/\.[^/.]+$/, '');
+    if (publicId.startsWith(`bartershelf/${ownerId}/`) && !publicId.includes('..')) publicIds.push(publicId);
+  }
+
+  await Promise.all(localFiles.map(file => rm(file, { force: true })));
+  if (!publicIds.length) return;
+  const credentials = cloudinaryCredentials();
+  if (!credentials || credentials.local) throw new Error('Cloud image storage is not configured to delete this listing’s photos.');
+  const cloudinary = await getCloudinaryClient(credentials);
+  const results = await Promise.all(publicIds.map(id => new Promise((resolve, reject) => cloudinary.uploader.destroy(id, { resource_type: 'image', type: 'upload' }, (error, result) => error ? reject(error) : resolve(result)))));
+  if (results.some(result => !['ok', 'not found'].includes(result?.result))) throw new Error('Some listing photos could not be removed from image storage.');
+}
+
 async function uploadImage(buffer, userId, credentials, file, req) {
   if (credentials.local) return uploadLocally(file, req, userId);
   const cloudinary = await getCloudinaryClient(credentials);

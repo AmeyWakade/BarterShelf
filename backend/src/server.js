@@ -4,6 +4,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import mongoose from 'mongoose';
 import rateLimit from 'express-rate-limit';
+import mongoSanitize from 'express-mongo-sanitize';
 import authRoutes from './routes/auth.js';
 import listingRoutes from './routes/listings.js';
 import bundleRoutes from './routes/bundles.js';
@@ -12,10 +13,17 @@ import uploadRoutes, { localUploadsDirectory } from './routes/uploads.js';
 import chatRoutes from './routes/chats.js';
 import userRoutes from './routes/users.js';
 import reportRoutes from './routes/reports.js';
+import adminRoutes from './routes/admin.js';
+import reviewRoutes from './routes/reviews.js';
+import savedSearchRoutes from './routes/savedSearches.js';
+import analyticsRoutes from './routes/analytics.js';
+import disputeRoutes from './routes/disputes.js';
 import { errorHandler, notFound } from './middleware/errors.js';
 
 const app = express();
 const port = Number(process.env.PORT ?? 4000);
+const trustedProxyHops = Number(process.env.TRUST_PROXY_HOPS ?? 0);
+if (Number.isInteger(trustedProxyHops) && trustedProxyHops > 0) app.set('trust proxy', trustedProxyHops);
 if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI must be set. Copy backend/.env.example to backend/.env and configure it.');
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) throw new Error('JWT_SECRET must be at least 32 characters.');
 
@@ -27,19 +35,33 @@ app.use(helmet());
 app.use(cors({ origin: origins.includes('*') ? true : origins, credentials: true, maxAge: 86400 }));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: false, limit: '10kb' }));
+// Express 5 exposes req.query as a getter. Define a writable, parsed own
+// property before running express-mongo-sanitize's standard middleware.
+const mongoSanitizeMiddleware = mongoSanitize();
+app.use((req, res, next) => {
+  Object.defineProperty(req, 'query', { configurable: true, enumerable: true, writable: true, value: req.query });
+  mongoSanitizeMiddleware(req, res, next);
+});
 if (process.env.NODE_ENV === 'development') app.use('/uploads', express.static(localUploadsDirectory, { immutable: true, index: false, maxAge: '1d' }));
 app.use('/api', rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-8', legacyHeaders: false }));
-app.get('/health', (_req, res) => res.json({ status: 'ok', database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected' }));
+const authLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'Too many sign-in attempts. Try again in 15 minutes.' } });
+const listingLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 100, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'Too many listing requests. Please try again later.' } });
+app.get('/health', (_req, res) => res.json({ status: 'ok', database: (mongoose.connection?.readyState === 1 || mongoose.connections[0]?.readyState === 1) ? 'connected' : 'disconnected' }));
 function sendLegalPage(res, html) {
   res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
   res.type('html').send(html);
 }
 app.get('/privacy-policy', (_req, res) => sendLegalPage(res, privacyPolicyHtml));
 app.get('/delete-account', (_req, res) => sendLegalPage(res, deleteAccountHtml));
-app.use('/api/auth', authRoutes);
+app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/reports', reportRoutes);
-app.use('/api/listings', listingRoutes);
+app.use('/api/listings', listingLimiter, listingRoutes);
+app.use('/api/admin', adminRoutes);
+app.use('/api/reviews', reviewRoutes);
+app.use('/api/saved-searches', savedSearchRoutes);
+app.use('/api/sellers', analyticsRoutes);
+app.use('/api/disputes', disputeRoutes);
 app.use('/api', bundleRoutes);
 app.use('/api/transactions', transactionRoutes);
 app.use('/api/uploads', uploadRoutes);
@@ -47,6 +69,8 @@ app.use('/api/chats', chatRoutes);
 app.use(notFound);
 app.use(errorHandler);
 
-await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10_000 });
 const server = app.listen(port, '0.0.0.0', () => console.info(`BarterShelf API listening on port ${port}`));
+mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10_000 })
+  .then(() => console.info('Connected to MongoDB Atlas'))
+  .catch(err => console.error('MongoDB connection error:', err.message));
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => { server.close(); await mongoose.disconnect(); process.exit(0); });

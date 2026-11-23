@@ -7,8 +7,9 @@ BarterShelf is an Expo Router mobile app for local buy, sell, swap, and rental l
 Requirements: Node.js 20+ and a MongoDB database (Atlas or local). Configure Cloudinary for hosted listing photos; in development, photos are stored locally under `backend/uploads` if Cloudinary is not configured.
 
 1. In `backend`, copy `.env.example` to `.env`.
-2. Set `MONGODB_URI` and a private `JWT_SECRET` of at least 32 characters. Set `CLOUDINARY_URL` to use Cloudinary for photo uploads.
-3. Install and start the API:
+2. Set `MONGODB_URI` and a private `JWT_SECRET` of at least 32 characters. Set `CLOUDINARY_URL` to use Cloudinary for photo uploads. Configure SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`) for email OTP delivery. Development logs codes to the backend console when SMTP is not configured; production requires SMTP.
+3. To enable provider login, set `GOOGLE_OAUTH_CLIENT_IDS` to the comma-separated Google OAuth client IDs and set `APPLE_CLIENT_ID` to your Apple bundle/service ID. Provider IDs are public identifiers; do not place provider client secrets in the mobile app.
+4. Install and start the API:
 
    ```powershell
    cd backend
@@ -25,12 +26,17 @@ The API listens on port 4000 and exposes `/health` for a connection check. Vendo
 
    ```dotenv
    EXPO_PUBLIC_API_URL=http://192.168.1.25:4000/api
+   EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID=your-ios-client-id
+   EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID=your-android-client-id
+   EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=your-web-client-id
    ```
 
    Find the address with `ipconfig` on Windows. Your phone and computer must be on the same Wi-Fi network, and Windows Firewall must allow Node.js on private networks. `localhost` only works in a simulator running on the same computer.
 3. Start Expo with `npx.cmd expo start --lan` in PowerShell (or `npm.cmd run start -- --lan` if PowerShell blocks `npx.ps1`). Scan the QR code in Expo Go.
 
 For iOS, allow BarterShelf to access the local network when prompted. For the iOS Simulator, set a simulated location from **Features > Location** before browsing or publishing. Choose a preset or enter coordinates for the neighborhood you want to test; a simulator may not have a current location fix by default. Development photo uploads are stored on the backend machine; configure `CLOUDINARY_URL` for hosted photos.
+
+Push notifications need an EAS project ID. Run `npx.cmd eas init` from the project root (after signing in to Expo) and keep the generated `extra.eas.projectId` in the Expo app config. Push tokens are registered after sign-in; Expo Go support varies by SDK/platform, so use an EAS development build to validate device notifications before release.
 
 ## Run on Windows with Android
 
@@ -46,15 +52,28 @@ The phone/emulator and computer must be able to reach the API host. A deployed H
 ## Implemented flows
 
 - Email/password signup and sign-in with buyer, individual seller, or vendor roles.
+- Email verification and password recovery with expiring, hashed six-digit OTPs; access tokens expire after 15 minutes and rotating refresh tokens are stored in Expo SecureStore. Google ID tokens and Apple identity tokens are verified by the API.
 - GPS permission and neighborhood storage, adjustable 1–10 km discovery radius, text/category search, condition and transaction filters.
 - Multi-item draft batching, review, up to four camera/gallery photos per item, Cloudinary or local-development photo upload, and bulk publish.
 - Nearby seller bundle matching, listing detail, sale/rental pickup transactions, sales summary, and text/cash/trade chat offers.
+- Expo push alerts for messages, offers, pickup requests, transaction completion, and rental-deposit status changes. Tapping alerts opens the related chat or transaction; sign-out removes the current device token.
+- Admin-only report moderation, account suspension with active-listing/photo removal, and seller ratings aggregated from completed buyer transactions.
+- Rate limits on sign-in and listing APIs, Helmet security headers, and Mongo operator sanitization.
+- Recent search history stored locally per signed-in account (last five queries, clearable from the focused search field).
+- `bartershelf://listing/<id>` deep links and native association configuration for `https://bartershelf.app/listing/<id>` listing shares.
+- Saved search alerts with category, phrase, location, and 1–10 km radius matching; notification taps open the matching listing.
+- Seller analytics for daily unique listing views, active neighbor-initiated chats, completed transactions, earnings, and 30-day charts.
+- Transaction-linked dispute tickets with up to four uploaded evidence photos and an administrator resolution queue.
+- English, Marathi, and Hindi language selection persisted on the device; navigation, discovery, profile, saved-search, and analytics screens react immediately to language changes.
+- Nearby feed pagination (20 items per page) and mutually applied user block filters for discovery, bundle matching, search, and messaging.
+- Duplicate chat prevention per listing and user pair; accepted cash/trade offers reserve the listing and create a transaction.
+- Sale/swap completion marks listings sold and cleans up their photos; completed rentals are marked rented. Rental deposit state is recorded for tracking only—the app does not hold, transfer, or escrow money.
 - In-app account deletion, public privacy policy and account-deletion request pages, listing/message reporting, and user blocking.
 - Full-screen Neighborhood Radar with camera overlay, compass-calibrated magnetometer azimuth, and swipe-to-sweep fallback; radar results follow the feed's active radius, search, and transaction filter.
 
 ## API overview
 
-- `POST /api/auth/register`, `POST /api/auth/login`, `GET/PATCH /api/auth/me`
+- `POST /api/auth/register`, `POST /api/auth/verify-otp`, `POST /api/auth/resend-verification`, `POST /api/auth/login`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`, `POST /api/auth/refresh`, `POST /api/auth/oauth/:provider`, `GET/PATCH /api/auth/me`
 - `POST /api/listings` accepts one listing or an array; `GET /api/listings/nearby`; `GET /api/listings/mine`
 - `POST /api/bundle-match`
 - `POST /api/uploads/images` (Cloudinary or local development storage)
@@ -67,4 +86,8 @@ The phone/emulator and computer must be able to reach the API host. A deployed H
 
 ## Production deployment notes
 
-The source includes input validation, hashed passwords, signed bearer sessions, request rate limiting, security headers, bounded upload sizes, geospatial indexes, and error responses. A real launch still needs production hosting and secrets, restrictive CORS, verified MongoDB/Cloudinary configuration, an admin workflow for vendor verification/moderation, backup/monitoring, privacy and retention policies, and device testing. Do not expose development secrets or use the local API URL in a store build.
+To grant moderation access, first create a trusted account normally, then set that account’s `isAdmin` field to `true` in the protected MongoDB `users` collection using an operator-controlled database session. Never expose an admin promotion endpoint to ordinary users. Banned accounts are rejected by authenticated APIs and sign-in.
+
+Universal links require ownership/configuration of `bartershelf.app`: host Apple’s `apple-app-site-association` file and Android’s `/.well-known/assetlinks.json` with your real Apple Team ID, production bundle ID, and Android signing-certificate SHA-256 fingerprint. The Expo scheme works independently. Build a new native app binary after changing associated-domain or intent-filter settings.
+
+The source includes input validation, hashed passwords, signed bearer sessions, request rate limiting, security headers, bounded upload sizes, geospatial indexes, and error responses. A real launch still needs production hosting and secrets, restrictive CORS, verified MongoDB/Cloudinary configuration, backup/monitoring, privacy and retention policies, and device testing. Configure `TRUST_PROXY_HOPS` to match the number of trusted reverse proxies in front of the API so IP-based rate limits use the actual client address. Do not expose development secrets or use the local API URL in a store build.

@@ -6,6 +6,9 @@ const reportSchema = new mongoose.Schema({
   targetType: { type: String, enum: ['listing', 'chat_message'], required: true },
   reason: { type: String, enum: ['spam', 'scam', 'inappropriate_content', 'offensive'], required: true },
   status: { type: String, enum: ['pending', 'reviewed', 'dismissed'], default: 'pending', index: true },
+  moderationAction: { type: String, enum: ['reviewed', 'dismissed', 'user_banned'], default: null },
+  reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  reviewedAt: { type: Date, default: null },
 }, { timestamps: true, versionKey: false });
 
 reportSchema.index({ reporterId: 1, targetId: 1, targetType: 1 }, { unique: true });

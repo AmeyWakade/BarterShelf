@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Image, ScrollView, Text, View } from 'react-native';
+import { Alert, Image, ScrollView, Share, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Button, colors } from '@/components/ui';
 import { blockUser, createChat, fetchListing, getSession, startTransaction } from '@/services/api';
@@ -45,6 +45,12 @@ export default function ListingDetail() {
       } },
     ]);
   }
+  async function shareListing() {
+    if (!listing) return;
+    const url = `https://bartershelf.app/listing/${encodeURIComponent(listing.id)}`;
+    try { await Share.share({ message: `${listing.title} on BarterShelf\n${url}`, url, title: listing.title }); }
+    catch { Alert.alert('Could not share listing', 'Please try again.'); }
+  }
 
   if (error) return <View style={{ flex: 1, justifyContent: 'center', padding: 24, backgroundColor: colors.cream }}><Text style={{ color: colors.ink, fontWeight: '800' }}>{error}</Text><Text onPress={() => router.back()} style={{ color: colors.green, marginTop: 15 }}>Go back</Text></View>;
   if (!listing) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.cream }}><Text style={{ color: colors.muted }}>Loading listing…</Text></View>;
@@ -53,7 +59,7 @@ export default function ListingDetail() {
     <Text onPress={() => router.back()} style={{ paddingHorizontal: 20, paddingTop: 60, paddingBottom: 17, color: colors.green, fontWeight: '800' }}>‹  BACK TO EXPLORE</Text>
     {listing.images?.[0] ? <Image source={{ uri: listing.images[0] }} resizeMode="cover" style={{ height: 280, width: '100%', backgroundColor: '#e1ead8' }} /> : <View style={{ height: 230, alignItems: 'center', justifyContent: 'center', backgroundColor: '#e1ead8' }}><Text style={{ fontSize: 80 }}>📦</Text></View>}
     <View style={{ padding: 22 }}>
-      <Text style={{ fontSize: 27, fontWeight: '900', color: colors.ink }}>{listing.title}</Text>
+      <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}><Text style={{ flex: 1, fontSize: 27, fontWeight: '900', color: colors.ink }}>{listing.title}</Text><Text accessibilityRole="button" onPress={() => void shareListing()} style={{ color: colors.green, fontWeight: '900', padding: 6 }}>Share</Text></View>
       <Text style={{ fontSize: 13, color: colors.muted, marginTop: 7 }}>{listing.category} · {listing.conditionType === 'first_hand' ? 'New' : 'Pre-owned'} · {listing.location.localityName} · {listing.ownerName}</Text>
       {listing.ownerId !== getSession()?.user.id && <View style={{ flexDirection: 'row', gap: 18, marginTop: 12 }}><Text accessibilityRole="button" onPress={() => setReportVisible(true)} style={{ color: colors.green, fontWeight: '800' }}>Report listing</Text><Text accessibilityRole="button" onPress={blockSeller} style={{ color: colors.alertText, fontWeight: '800' }}>Block user</Text></View>}
       <Text style={{ fontSize: 14, color: colors.ink, lineHeight: 22, marginTop: 18 }}>{listing.description || 'No description added.'}</Text>
