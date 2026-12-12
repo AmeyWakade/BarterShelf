@@ -3,6 +3,7 @@ import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, Vie
 import { router, useLocalSearchParams } from 'expo-router';
 import { Button, colors, Field } from '@/components/ui';
 import { requestPasswordReset, resetPassword } from '@/services/api';
+import { ScreenHeader } from '@/components/ScreenHeader';
 
 type Step = 'email' | 'reset';
 export default function ForgotPasswordScreen() {
@@ -35,18 +36,17 @@ export default function ForgotPasswordScreen() {
     finally { setBusy(false); }
   }
 
-  return <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: colors.cream }}><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 24 }}>
-    <Pressable accessibilityRole="button" onPress={() => router.replace('/auth')} style={{ marginBottom: 28 }}><Text style={{ color: colors.green, fontWeight: '800' }}>‹ Back to sign in</Text></Pressable>
+  return <View style={{ flex: 1, backgroundColor: colors.surfaceBase }}><ScreenHeader title="Reset password" onBack={() => router.replace('/auth')} /><KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 24 }}>
     <View style={{ backgroundColor: colors.white, borderRadius: 24, padding: 22 }}>
       <Text style={{ fontSize: 27, fontWeight: '900', color: colors.ink }}>{step === 'email' ? 'Reset your password' : 'Choose a new password'}</Text>
       <Text style={{ fontSize: 14, lineHeight: 21, color: colors.muted, marginTop: 9, marginBottom: 23 }}>{step === 'email' ? 'We’ll email you a one-time code if an account matches.' : `Enter the code sent to ${email}.`}</Text>
-      {step === 'email' ? <><Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" placeholder="you@example.com"/><Button title={busy ? 'Sending…' : 'Send reset code'} disabled={busy} onPress={sendCode}/></> : <>
+      {step === 'email' ? <><Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" placeholder="you@example.com"/><Button title="Send reset code" loading={busy} disabled={busy} onPress={sendCode}/></> : <>
         <Field label="6-digit code" value={otp} onChangeText={value => setOtp(value.replace(/\D/g, '').slice(0, 6))} keyboardType="number-pad" maxLength={6} autoComplete="one-time-code" textContentType="oneTimeCode" placeholder="000000"/>
         <View style={{ marginBottom: 13 }}><Field label="New password" value={password} onChangeText={setPassword} secureTextEntry={!showPassword} autoComplete="new-password" placeholder="At least 10 characters"/><Pressable onPress={() => setShowPassword(value => !value)} style={{ alignSelf: 'flex-end', marginTop: -13, marginBottom: 10 }}><Text style={{ color: colors.green, fontWeight: '700' }}>{showPassword ? 'Hide' : 'Show'} password</Text></Pressable></View>
         <View style={{ marginBottom: 13 }}><Field label="Confirm new password" value={confirm} onChangeText={setConfirm} secureTextEntry={!showConfirm} autoComplete="new-password" placeholder="Enter it again"/><Pressable onPress={() => setShowConfirm(value => !value)} style={{ alignSelf: 'flex-end', marginTop: -13, marginBottom: 10 }}><Text style={{ color: colors.green, fontWeight: '700' }}>{showConfirm ? 'Hide' : 'Show'} password</Text></Pressable></View>
-        <Button title={busy ? 'Updating…' : 'Update password'} disabled={busy} onPress={submitReset}/>
+        <Button title="Update password" loading={busy} disabled={busy} onPress={submitReset}/>
         <Pressable disabled={busy || seconds > 0} onPress={sendCode} style={{ alignItems: 'center', padding: 18 }}><Text style={{ color: seconds > 0 ? colors.muted : colors.green, fontWeight: '800' }}>{seconds > 0 ? `Resend code in ${seconds}s` : 'Resend code'}</Text></Pressable>
       </>}
     </View>
-  </ScrollView></KeyboardAvoidingView>;
+  </ScrollView></KeyboardAvoidingView></View>;
 }

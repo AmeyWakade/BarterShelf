@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Linking, Modal, PanResponder, Pressable, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Modal, PanResponder, Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Magnetometer } from 'expo-sensors';
 import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
 import { Button, colors } from '@/components/ui';
+import { SmartImage } from '@/components/SmartImage';
 import type { Listing, NeighborhoodLocation } from '@/types';
 
 const RADAR_FOV_DEGREES = 110;
@@ -171,7 +172,7 @@ export function ARPassportRadar({ items, location, radiusKm, onClose, onOpenList
     <Modal visible={!!selected} transparent animationType="slide" onRequestClose={() => setSelected(null)}>
       <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#0008' }}><View style={{ padding: 22, paddingBottom: 34, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: colors.white }}>
         <Pressable accessibilityRole="button" onPress={() => setSelected(null)} style={{ alignSelf: 'flex-end', padding: 5 }}><Ionicons name="close" size={23} color={colors.ink} /></Pressable>
-        {selected?.images[0] ? <Image source={{ uri: selected.images[0] }} style={{ width: '100%', height: 180, borderRadius: 16 }} resizeMode="cover" /> : null}
+        {selected?.images[0] ? <SmartImage uri={selected.images[0]} category={selected.category} style={{ width: '100%', height: 180, borderRadius: 16 }} /> : null}
         <Text style={{ color: colors.ink, fontSize: 22, fontWeight: '900', marginTop: 14 }}>{selected?.title}</Text>
         <Text style={{ color: colors.muted, marginTop: 5 }}>{selected?.category} · {selected?.distanceKm !== undefined ? `${selected.distanceKm.toFixed(1)} km away` : 'Nearby'}</Text>
         <Text numberOfLines={3} style={{ color: colors.ink, marginTop: 10 }}>{selected?.description || 'No description provided.'}</Text>
@@ -185,7 +186,7 @@ export function ARPassportRadar({ items, location, radiusKm, onClose, onOpenList
 function ARItemCard({ listing, distanceKm, left, top, onPress }: { listing: Listing; distanceKm: number; left: number; top: number; onPress: () => void }) {
   const amount = listing.transactionTypes.includes('rent') ? `₹${listing.rentalDetails?.pricePerDay ?? 0}/day` : listing.price > 0 ? `₹${listing.price.toLocaleString('en-IN')}` : listing.transactionTypes.includes('swap') ? 'Swap' : 'Free';
   return <Pressable onPress={onPress} style={{ position: 'absolute', left, top, width: Math.min(186, useWindowDimensions().width - 28), padding: 9, borderRadius: 15, backgroundColor: '#fafff6ee', borderWidth: 1, borderColor: '#ffffffcc', elevation: 6 }}>
-    <View style={{ flexDirection: 'row', gap: 9, alignItems: 'center' }}>{listing.images?.[0] ? <Image source={{ uri: listing.images[0] }} style={{ width: 44, height: 44, borderRadius: 9, backgroundColor: colors.photo }} /> : <View style={{ width: 44, height: 44, borderRadius: 9, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="cube-outline" size={22} color={colors.green} /></View>}<View style={{ flex: 1 }}><Text numberOfLines={1} style={{ color: colors.ink, fontSize: 12, fontWeight: '900' }}>{listing.title}</Text><Text numberOfLines={1} style={{ color: colors.green, fontSize: 11, fontWeight: '900', marginTop: 3 }}>{amount}</Text></View></View>
+    <View style={{ flexDirection: 'row', gap: 9, alignItems: 'center' }}><SmartImage uri={listing.images?.[0]} category={listing.category} style={{ width: 44, height: 44, borderRadius: 9 }} iconSize={20} /><View style={{ flex: 1 }}><Text numberOfLines={1} style={{ color: colors.ink, fontSize: 12, fontWeight: '900' }}>{listing.title}</Text><Text numberOfLines={1} style={{ color: colors.green, fontSize: 11, fontWeight: '900', marginTop: 3 }}>{amount}</Text></View></View>
     <Text style={{ color: colors.muted, fontSize: 10, marginTop: 7 }}>{distanceKm.toFixed(1)} km away · Tap for details</Text>
   </Pressable>;
 }

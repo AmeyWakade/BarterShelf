@@ -132,7 +132,7 @@ async function uploadImage(buffer, userId, credentials, file, req) {
 }
 
 async function uploadLocally(file, req, userId) {
-  const extensions = { 'image/avif': 'avif', 'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heif', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  const extensions = { 'image/avif': 'avif', 'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heif', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
   const extension = extensions[file.mimetype];
   if (!extension) throw new Error('Local photo uploads support JPEG, PNG, GIF, WebP, HEIC, and AVIF images.');
 

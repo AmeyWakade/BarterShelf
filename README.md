@@ -17,6 +17,8 @@ Requirements: Node.js 20+ and a MongoDB database (Atlas or local). Configure Clo
    npm run dev
    ```
 
+For a development marketplace feed with sample Pune listings, run `npm run seed` once from `backend` after configuring the database.
+
 The API listens on port 4000 and exposes `/health` for a connection check. Vendor accounts are not marked verified by signup; an administrator must verify them in the database using a separate trusted admin process.
 
 ## Start the mobile app in Expo Go
@@ -86,8 +88,22 @@ The phone/emulator and computer must be able to reach the API host. A deployed H
 
 ## Production deployment notes
 
-To grant moderation access, first create a trusted account normally, then set that account’s `isAdmin` field to `true` in the protected MongoDB `users` collection using an operator-controlled database session. Never expose an admin promotion endpoint to ordinary users. Banned accounts are rejected by authenticated APIs and sign-in.
+To grant moderation access, first create a trusted account normally, then set that account’s `role` field to `admin` in the protected MongoDB `users` collection using an operator-controlled database session. Never expose an admin promotion endpoint to ordinary users. Banned accounts are rejected by authenticated APIs and sign-in.
 
 Universal links require ownership/configuration of `bartershelf.app`: host Apple’s `apple-app-site-association` file and Android’s `/.well-known/assetlinks.json` with your real Apple Team ID, production bundle ID, and Android signing-certificate SHA-256 fingerprint. The Expo scheme works independently. Build a new native app binary after changing associated-domain or intent-filter settings.
 
-The source includes input validation, hashed passwords, signed bearer sessions, request rate limiting, security headers, bounded upload sizes, geospatial indexes, and error responses. A real launch still needs production hosting and secrets, restrictive CORS, verified MongoDB/Cloudinary configuration, backup/monitoring, privacy and retention policies, and device testing. Configure `TRUST_PROXY_HOPS` to match the number of trusted reverse proxies in front of the API so IP-based rate limits use the actual client address. Do not expose development secrets or use the local API URL in a store build.
+The source includes input validation, hashed passwords, signed bearer sessions, request rate limiting, security headers, bounded upload sizes, geospatial indexes, and error responses. A real launch still needs production hosting and secrets, verified MongoDB/Cloudinary configuration, backup/monitoring, privacy and retention policies, and device testing. Configure `TRUST_PROXY_HOPS` to match the number of trusted reverse proxies in front of the API so IP-based rate limits use the actual client address.
+
+### Production release configuration
+
+- Set `EXPO_PUBLIC_API_URL` to the public HTTPS API endpoint in the EAS `production` environment. Production builds fail if it is missing or not HTTPS.
+- Run `npx eas init`, then set its project ID as `EXPO_PUBLIC_EAS_PROJECT_ID` in EAS. Production builds require it for push-token registration.
+- Set `EXPO_PUBLIC_SUPPORT_EMAIL` in EAS and `SUPPORT_EMAIL` on the backend to the public support address. The current configured address is `bartershelfworks@gmail.com`.
+- Set backend `CORS_ORIGINS` to a comma-separated list of trusted website origins. Production startup rejects missing or wildcard CORS configuration.
+- The Android package and iOS bundle ID are `com.ameywakade.bartershelf`; confirm the identifier is available in Apple Developer before the first iOS store build. Configure EAS signing credentials for both stores.
+- `eas submit --platform android --profile production` targets the Google Play production track. Use the preview profile for internal testing.
+- Keep the public privacy policy and account-deletion pages reachable on the deployed API domain. Configure operator review for web deletion requests.
+- In Google Play Console and App Store Connect, create the auto-renewing annual product `vendor_annual` at ₹150 per year. In RevenueCat, attach it to the `vendor_access` entitlement and the current offering's annual package. Set the platform SDK keys in EAS and configure a RevenueCat webhook to `POST /api/billing/revenuecat/webhook`; its Authorization header must match `REVENUECAT_WEBHOOK_AUTH_TOKEN` on the backend. Keep `REVENUECAT_VENDOR_PRODUCT_ID=vendor_annual`.
+- Set `EXPO_PUBLIC_ADMOB_ANDROID_APP_ID`, `EXPO_PUBLIC_ADMOB_IOS_APP_ID`, and both platform banner unit IDs in EAS. AdMob is configured for non-personalized banner ads only: one labeled, compact banner appears below the nearby listing row after at least eight listings. There are no full-screen ads. Mark the Android Play listing as containing ads.
+- The vendor purchase screen appears after a vendor finishes email verification and on later sign-ins until the backend confirms an active subscription. The server only accepts RevenueCat webhook confirmations; vendor listing publishing is blocked without an active paid period. Expired vendor listings are deactivated and can be republished after renewal.
+- Configure the first store rollout for India only and set the vendor subscription's India price to ₹150/year in both store consoles. Add the subscription to App Review/Play review and complete the store data-safety and ads declarations before submitting.

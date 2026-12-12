@@ -2,7 +2,9 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { Listing } from '../models/Listing.js';
 import { User } from '../models/User.js';
-import { requireAuth } from '../middleware/auth.js';
+import { Chat } from '../models/Chat.js';
+import { Message } from '../models/Message.js';
+import { requireAuth, requireVendorSubscription } from '../middleware/auth.js';
 import { deleteListingImages } from './uploads.js';
 import { notifyMatchingSavedSearches } from '../services/savedSearchNotifier.js';
 import { ListingView } from '../models/ListingView.js';
@@ -31,7 +33,7 @@ function coordinate(queryValue, savedValue, minimum, maximum, fallback) {
   return fallback;
 }
 
-router.post('/', requireAuth, async (req, res) => {
+router.post('/', requireAuth, requireVendorSubscription, async (req, res) => {
   const batch = Array.isArray(req.body) ? req.body : [req.body];
   const maxBatch = Number(process.env.MAX_LISTING_BATCH ?? 50);
   if (!batch.length || batch.length > maxBatch) return res.status(400).json({ error: `Submit between 1 and ${maxBatch} listings per batch.` });
@@ -61,7 +63,7 @@ router.get('/nearby', requireAuth, async (req, res) => {
     const pattern = new RegExp(escaped, 'i');
     filter.$or = [{ title: pattern }, { category: pattern }, { description: pattern }];
   }
-  const page = await Listing.find(filter).populate('ownerId', 'username role vendorVerified').skip(skip).limit(limit + 1).lean();
+  const page = await Listing.find(filter).populate('ownerId', 'username avatarUrl role vendorVerified averageRating reviewCount createdAt isVerified').skip(skip).limit(limit + 1).lean();
   const hasMore = page.length > limit;
   const results = hasMore ? page.slice(0, limit) : page;
   res.json({ listings: results.map(item => ({ ...item, distanceKm: haversineKm(lat, lng, item.location.coordinates[1], item.location.coordinates[0]) })), radiusKm, limit, skip, hasMore, nextSkip: hasMore ? skip + results.length : null });
@@ -75,7 +77,7 @@ router.get('/mine', requireAuth, async (req, res) => {
 router.get('/:id', requireAuth, async (req, res) => {
   const usersBlockingMe = await User.distinct('_id', { blockedUsers: req.user.id });
   const excludedOwners = [...new Set([...(req.user.blockedUsers ?? []).map(String), ...usersBlockingMe.map(String)])];
-  const listing = await Listing.findOne({ _id: req.params.id, status: 'active', ownerId: { $nin: excludedOwners } }).populate('ownerId', 'username role vendorVerified').lean();
+  const listing = await Listing.findOne({ _id: req.params.id, status: 'active', ownerId: { $nin: excludedOwners } }).populate('ownerId', 'username avatarUrl role vendorVerified averageRating reviewCount createdAt isVerified').lean();
   if (!listing) return res.status(404).json({ error: 'Listing is no longer available.' });
   if (String(listing.ownerId?._id ?? listing.ownerId) !== String(req.user.id)) {
     try {
@@ -85,6 +87,36 @@ router.get('/:id', requireAuth, async (req, res) => {
         { upsert: true },
       );
     } catch (error) { if (error.code !== 11000) throw error; }
+  }
+  const sellerId = listing.ownerId?._id ?? listing.ownerId;
+  const recentChats = await Chat.find({ participants: sellerId }).sort({ updatedAt: -1 }).limit(20).select('_id').lean();
+  if (recentChats.length) {
+    const sellerMessages = await Message.find({ chatId: { $in: recentChats.map(chat => chat._id) } }).sort({ createdAt: -1 }).limit(400).select('chatId senderId createdAt').lean();
+    const grouped = new Map();
+    for (const message of sellerMessages) {
+      const key = String(message.chatId);
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(message);
+    }
+    const replyTimes = [];
+    for (const messages of grouped.values()) {
+      messages.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+      let latestNeighborMessageAt = null;
+      for (const message of messages) {
+        if (String(message.senderId) === String(sellerId)) {
+          if (latestNeighborMessageAt) {
+            const elapsedMinutes = (new Date(message.createdAt) - latestNeighborMessageAt) / 60_000;
+            if (elapsedMinutes >= 0 && elapsedMinutes <= 7 * 24 * 60) replyTimes.push(elapsedMinutes);
+            latestNeighborMessageAt = null;
+          }
+        } else latestNeighborMessageAt = new Date(message.createdAt);
+      }
+    }
+    if (replyTimes.length) {
+      replyTimes.sort((a, b) => a - b);
+      const middle = Math.floor(replyTimes.length / 2);
+      listing.ownerResponseTimeMinutes = replyTimes.length % 2 ? replyTimes[middle] : (replyTimes[middle - 1] + replyTimes[middle]) / 2;
+    }
   }
   res.json({ listing });
 });
@@ -96,7 +128,7 @@ router.patch('/mine/preferences', requireAuth, async (req, res) => {
   res.json({ radiusPreference: req.user.radiusPreference });
 });
 
-router.patch('/:id/status', requireAuth, async (req, res) => {
+router.patch('/:id/status', requireAuth, (req, res, next) => req.body?.status === 'active' ? requireVendorSubscription(req, res, next) : next(), async (req, res) => {
   const { status } = z.object({ status: z.enum(['active', 'sold', 'rented', 'inactive']) }).parse(req.body);
   const current = await Listing.findOne({ _id: req.params.id, ownerId: req.user.id });
   if (!current) return res.status(404).json({ error: 'Listing not found.' });

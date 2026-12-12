@@ -4,6 +4,12 @@
     "slug": "bartershelf",
     "scheme": "bartershelf",
     "version": "1.0.0",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#060B08"
+    },
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
@@ -42,7 +48,7 @@
     "ios": {
       "supportsTablet": true,
       "usesAppleSignIn": true,
-      "bundleIdentifier": "com.anonymous.bartershelf",
+      "bundleIdentifier": "com.ameywakade.bartershelf",
       "associatedDomains": ["applinks:bartershelf.app"],
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "BarterShelf connects to its API on your local Wi-Fi network."
@@ -50,6 +56,10 @@
     },
     "android": {
       "edgeToEdgeEnabled": true,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon.png",
+        "backgroundColor": "#060B08"
+      },
       "intentFilters": [
         {
           "action": "VIEW",

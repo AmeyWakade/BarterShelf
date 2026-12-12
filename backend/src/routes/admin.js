@@ -1,22 +1,22 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
-import { requireAdmin, requireAuth } from '../middleware/auth.js';
 import { Report } from '../models/Report.js';
 import { Listing } from '../models/Listing.js';
 import { Message } from '../models/Message.js';
 import { User } from '../models/User.js';
 import { Dispute } from '../models/Dispute.js';
-import { deleteListingImages } from './uploads.js';
 
 const router = Router();
 const objectId = z.string().regex(/^[0-9a-f]{24}$/i);
-router.use(requireAuth, requireAdmin);
 
-router.get('/reports', async (_req, res) => {
-  const reports = await Report.find({ status: 'pending' })
-    .populate('reporterId', 'username')
-    .sort({ createdAt: 1 })
+router.get('/reports', async (req, res) => {
+  const status = z.enum(['pending', 'reviewed', 'dismissed', 'all']).default('pending').safeParse(req.query.status ?? 'pending');
+  if (!status.success) return res.status(400).json({ error: 'Status must be pending, reviewed, dismissed, or all.' });
+  const filter = status.data === 'all' ? {} : { status: status.data };
+  const reports = await Report.find(filter)
+    .populate('reporterId', 'username email role')
+    .sort({ createdAt: -1 })
     .limit(100)
     .lean();
   const listingIds = reports.filter(report => report.targetType === 'listing').map(report => report.targetId);
@@ -32,24 +32,24 @@ router.get('/reports', async (_req, res) => {
     targetId: String(report.targetId),
     targetType: report.targetType,
     reason: report.reason,
+    details: report.details ?? '',
+    status: report.status,
     createdAt: report.createdAt,
-    reporter: report.reporterId ? { id: String(report.reporterId._id), username: report.reporterId.username } : null,
+    reporter: report.reporterId ? { id: String(report.reporterId._id), username: report.reporterId.username, email: report.reporterId.email, role: report.reporterId.role } : null,
     target: report.targetType === 'listing' ? listingById.get(String(report.targetId)) ?? null : messageById.get(String(report.targetId)) ?? null,
   })) });
 });
 
-router.patch('/reports/:id', async (req, res) => {
+router.patch('/reports/:id/resolve', async (req, res) => {
   if (!objectId.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid report id.' });
-  const parsed = z.object({ status: z.enum(['reviewed', 'dismissed']).optional(), banUser: z.boolean().optional() })
-    .refine(value => value.status !== undefined || value.banUser === true, 'Choose a moderation action.')
-    .safeParse(req.body);
+  const parsed = z.object({ action: z.enum(['dismiss', 'review', 'ban_user_and_remove_listing']) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid moderation action.' });
 
   const report = await Report.findOne({ _id: req.params.id, status: 'pending' });
   if (!report) return res.status(404).json({ error: 'Pending report not found or already handled.' });
-  let offendingUserId;
-  let deletedListingCount = 0;
-  if (parsed.data.banUser) {
+  let offendingUserId = null;
+  let deactivatedListingCount = 0;
+  if (parsed.data.action === 'ban_user_and_remove_listing') {
     if (report.targetType === 'listing') {
       const target = await Listing.findById(report.targetId).select('ownerId');
       offendingUserId = target?.ownerId;
@@ -60,30 +60,22 @@ router.patch('/reports/:id', async (req, res) => {
     if (!offendingUserId) return res.status(404).json({ error: 'Reported content no longer exists.' });
     if (String(offendingUserId) === String(req.user.id)) return res.status(400).json({ error: 'You cannot suspend your own administrator account.' });
 
-    // Enforce the ban before cleanup so the account cannot create new content
-    // while its active listings are being removed.
     const bannedUser = await User.findByIdAndUpdate(offendingUserId, { $set: { isBanned: true, bannedAt: new Date(), expoPushTokens: [] } }, { new: true }).select('_id username');
     if (!bannedUser) return res.status(404).json({ error: 'Offending account no longer exists.' });
-    const activeListings = await Listing.find({ ownerId: offendingUserId, status: 'active' }).select('_id images').lean();
-    try {
-      await Promise.all(activeListings.map(listing => deleteListingImages(listing.images ?? [], String(offendingUserId))));
-      const listingIds = activeListings.map(listing => listing._id);
-      const result = await Listing.deleteMany({ _id: { $in: listingIds }, ownerId: offendingUserId, status: 'active' });
-      deletedListingCount = result.deletedCount ?? 0;
-    } catch (error) {
-      console.error('Administrator ban listing cleanup failed:', error);
-      return res.status(503).json({ error: 'The account is suspended, but listing cleanup did not finish. Retry this pending report to complete cleanup.' });
+    if (report.targetType === 'listing') {
+      const result = await Listing.updateMany({ ownerId: offendingUserId, status: { $in: ['active', 'reserved'] } }, { $set: { status: 'inactive' } });
+      deactivatedListingCount = result.modifiedCount ?? 0;
     }
     report.status = 'reviewed';
     report.moderationAction = 'user_banned';
   } else {
-    report.status = parsed.data.status;
-    report.moderationAction = parsed.data.status;
+    report.status = parsed.data.action === 'dismiss' ? 'dismissed' : 'reviewed';
+    report.moderationAction = report.status;
   }
   report.reviewedBy = new mongoose.Types.ObjectId(req.user.id);
   report.reviewedAt = new Date();
   await report.save();
-  res.json({ reportId: String(report.id), status: report.status, action: report.moderationAction, bannedUserId: offendingUserId ? String(offendingUserId) : null, deletedListingCount });
+  res.json({ reportId: String(report.id), status: report.status, action: parsed.data.action, bannedUserId: offendingUserId ? String(offendingUserId) : null, deactivatedListingCount });
 });
 
 router.get('/disputes', async (_req, res) => {

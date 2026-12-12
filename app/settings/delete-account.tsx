@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Alert, Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { Button, colors } from '@/components/ui';
+import { ScreenHeader } from '@/components/ScreenHeader';
 import { deleteAccount, getPublicWebUrl } from '@/services/api';
 
 export default function DeleteAccountScreen() {
@@ -17,15 +18,14 @@ export default function DeleteAccountScreen() {
       } },
     ]);
   }
-  return <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 24, paddingTop: 66, backgroundColor: colors.cream }}>
-    <Pressable accessibilityRole="button" onPress={() => router.back()}><Text style={{ color: colors.green, fontWeight: '800' }}>‹  BACK</Text></Pressable>
-    <View style={{ marginTop: 28, backgroundColor: colors.white, padding: 22, borderRadius: 20 }}>
+  return <View style={{ flex: 1, backgroundColor: colors.surfaceBase }}><ScreenHeader title="Delete account" onBack={() => router.back()} /><ScrollView contentContainerStyle={{ flexGrow: 1, padding: 24, paddingTop: 20 }}>
+    <View style={{ marginTop: 8, backgroundColor: colors.surfaceCard, padding: 22, borderRadius: 20, borderWidth: 1, borderColor: colors.borderSubtle }}>
       <Text style={{ color: colors.ink, fontSize: 26, fontWeight: '900' }}>Delete account</Text>
       <Text style={{ color: colors.muted, lineHeight: 22, marginTop: 12 }}>Deleting your BarterShelf account is permanent. Your profile, listings, listing photos, conversations, and associated records will be removed.</Text>
       <Text style={{ color: colors.alertText, lineHeight: 22, marginTop: 14, fontWeight: '700' }}>This action is permanent and deletes all your listings and chats.</Text>
-      <View style={{ marginTop: 22 }}><Button title={busy ? 'Deleting account…' : 'Delete my account'} disabled={busy} onPress={confirmDeletion} /></View>
+      <View style={{ marginTop: 22 }}><Button title="Delete my account" loading={busy} disabled={busy} onPress={confirmDeletion} /></View>
     </View>
     <Text style={{ color: colors.muted, lineHeight: 21, marginTop: 22 }}>If you cannot sign in, submit an account deletion request on our public web page. We verify ownership before processing requests.</Text>
     <Pressable accessibilityRole="link" onPress={() => Linking.openURL(getPublicWebUrl('/delete-account'))} style={{ paddingVertical: 15 }}><Text style={{ color: colors.green, fontWeight: '800' }}>Open web deletion request</Text></Pressable>
-  </ScrollView>;
+  </ScrollView></View>;
 }

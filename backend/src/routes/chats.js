@@ -21,7 +21,7 @@ async function blockedInChat(chat, user) {
 router.get('/', requireAuth, async (req, res) => {
   const usersBlockingMe = await User.distinct('_id', { blockedUsers: req.user.id });
   const excludedOwners = [...new Set([...(req.user.blockedUsers ?? []).map(String), ...usersBlockingMe.map(String)])];
-  const chats = await Chat.find({ $and: [{ participants: req.user.id }, { participants: { $nin: excludedOwners } }] }).populate('listingId', 'title images status ownerId').populate('participants', 'username role vendorVerified').sort({ updatedAt: -1 }).limit(100).lean();
+  const chats = await Chat.find({ $and: [{ participants: req.user.id }, { participants: { $nin: excludedOwners } }] }).populate('listingId', 'title images status ownerId').populate('participants', 'username avatarUrl role vendorVerified').sort({ updatedAt: -1 }).limit(100).lean();
   res.json({ chats });
 });
 
@@ -44,7 +44,7 @@ router.post('/', requireAuth, async (req, res) => {
       if (!chat) throw error;
     }
   }
-  const populated = await Chat.findById(chat.id).populate('listingId', 'title images status ownerId').populate('participants', 'username role vendorVerified').lean();
+  const populated = await Chat.findById(chat.id).populate('listingId', 'title images status ownerId').populate('participants', 'username avatarUrl role vendorVerified').lean();
   res.status(created ? 201 : 200).json({ chat: populated });
 });
 

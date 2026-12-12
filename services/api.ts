@@ -1,17 +1,19 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import Constants from 'expo-constants';
+import { Platform } from 'react-native';
 import type { AppUser, BundleMatch, ChatMessage, ChatThread, Listing, ListingDraft, NeighborhoodLocation, RequestedBundleItem, SalesSummary, UserRole } from '@/types';
 
 function getApiUrl(): string {
+  if (process.env.EXPO_PUBLIC_API_URL) return process.env.EXPO_PUBLIC_API_URL;
   if (Constants.expoConfig?.extra?.apiUrl) return Constants.expoConfig.extra.apiUrl as string;
   const hostUri = Constants.expoConfig?.hostUri;
-  if (hostUri) {
+  if (__DEV__ && hostUri) {
     const hostIp = hostUri.split(':')[0];
     if (hostIp) return `http://${hostIp}:4000/api`;
   }
-  if (process.env.EXPO_PUBLIC_API_URL) return process.env.EXPO_PUBLIC_API_URL;
-  return 'http://192.168.1.33:4000/api';
+  if (__DEV__) return 'http://192.168.1.33:4000/api';
+  throw new Error('BarterShelf is missing its production API URL. Configure EXPO_PUBLIC_API_URL as an HTTPS URL before building.');
 }
 const API_URL = getApiUrl();
 export function getPublicWebUrl(path: '/privacy-policy' | '/delete-account') {
@@ -43,6 +45,9 @@ export async function restoreSession(): Promise<Session | null> {
   return session;
 }
 export function getSession() { return session; }
+export async function fetchVendorSubscriptionStatus() {
+  return request<{ active: boolean; expiresAt: string | null }>('/billing/status');
+}
 async function storeTokens(accessToken: string, refreshToken: string) {
   await Promise.all([SecureStore.setItemAsync(ACCESS_TOKEN_KEY, accessToken), SecureStore.setItemAsync(REFRESH_TOKEN_KEY, refreshToken)]);
 }
@@ -58,6 +63,19 @@ export async function refreshCurrentUser() {
   const result = await request<{ user: AppUser }>('/auth/me');
   session.user = result.user;
   await persistSession();
+  return result.user;
+}
+export async function updateProfile(input: { username?: string; avatarUrl?: string }) {
+  const result = await request<{ user: AppUser }>('/auth/me', { method: 'PATCH', body: JSON.stringify(input) });
+  if (session) { session.user = result.user; await persistSession(); }
+  return result.user;
+}
+export async function requestEmailChange(email: string) {
+  return request<{ message: string }>('/auth/me/email-change', { method: 'POST', body: JSON.stringify({ email }) });
+}
+export async function verifyEmailChange(email: string, otp: string) {
+  const result = await request<{ user: AppUser }>('/auth/me/email-change/verify', { method: 'POST', body: JSON.stringify({ email, otp }) });
+  if (session) { session.user = result.user; await persistSession(); }
   return result.user;
 }
 export async function deleteAccount() {
@@ -85,23 +103,28 @@ export async function removeExpoPushToken(token: string) {
   await request('/users/push-token', { method: 'DELETE', body: JSON.stringify({ token }) });
 }
 export type ReportReason = 'spam' | 'scam' | 'inappropriate_content' | 'offensive';
-export async function submitReport(targetId: string, targetType: 'listing' | 'chat_message', reason: ReportReason) {
-  return request<{ reportId: string; status: 'pending' }>('/reports', { method: 'POST', body: JSON.stringify({ targetId, targetType, reason }) });
+export async function submitReport(targetId: string, targetType: 'listing' | 'chat_message', reason: ReportReason, details = '') {
+  return request<{ reportId: string; status: 'pending' }>('/reports', { method: 'POST', body: JSON.stringify({ targetId, targetType, reason, details }) });
 }
 export interface AdminReport {
   id: string;
   targetId: string;
   targetType: 'listing' | 'chat_message';
   reason: ReportReason;
+  details: string;
+  status: 'pending' | 'reviewed' | 'dismissed';
   createdAt: string;
-  reporter: { id: string; username: string } | null;
-  target: Record<string, any> | null;
+  reporter: { id: string; username: string; email: string; role: UserRole | 'admin' } | null;
+  target: (Record<string, unknown> & { ownerId?: AdminReportUser; senderId?: AdminReportUser; title?: string; description?: string; text?: string }) | null;
 }
-export async function fetchPendingAdminReports() {
-  return request<{ reports: AdminReport[] }>('/admin/reports');
+export interface AdminReportUser { _id: string; username: string; email?: string; role?: UserRole | 'admin'; isBanned?: boolean }
+export type AdminReportStatus = 'pending' | 'reviewed' | 'dismissed' | 'all';
+export type AdminReportAction = 'dismiss' | 'review' | 'ban_user_and_remove_listing';
+export async function fetchAdminReports(status: AdminReportStatus = 'pending') {
+  return request<{ reports: AdminReport[] }>(`/admin/reports?status=${status}`);
 }
-export async function moderateReport(id: string, action: { status?: 'reviewed' | 'dismissed'; banUser?: boolean }) {
-  return request<{ reportId: string; status: string; action: string; bannedUserId: string | null; deletedListingCount: number }>(`/admin/reports/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(action) });
+export async function moderateReport(id: string, action: AdminReportAction) {
+  return request<{ reportId: string; status: 'reviewed' | 'dismissed'; action: AdminReportAction; bannedUserId: string | null; deactivatedListingCount: number }>(`/admin/reports/${encodeURIComponent(id)}/resolve`, { method: 'PATCH', body: JSON.stringify({ action }) });
 }
 export async function submitReview(transactionId: string, rating: number, comment: string) {
   return request<{ review: { id: string; rating: number; comment: string; createdAt: string } }>('/reviews', { method: 'POST', body: JSON.stringify({ transactionId, rating, comment }) });
@@ -150,10 +173,18 @@ async function request<T>(path: string, options: RequestInit = {}, authenticated
   let response: Response;
   const send = () => fetch(`${API_URL}${path}`, { ...options, headers: { ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), ...(authenticated && session ? { Authorization: `Bearer ${session.token}` } : {}), ...options.headers } });
   try { response = await send(); }
-  catch { throw new ApiError(`Cannot reach BarterShelf API at ${API_URL}. Check the backend is running and set expo.extra.apiUrl to your computer's LAN IP for a physical phone.`); }
+  catch (error) {
+    console.warn(`[API] ${options.method ?? 'GET'} ${API_URL}${path} failed:`, error);
+    const detail = error instanceof Error && error.message ? ` (${error.message})` : '';
+    throw new ApiError(`Cannot reach BarterShelf API at ${API_URL}${detail}. Check the backend is running and set expo.extra.apiUrl to your computer's LAN IP for a physical phone.`);
+  }
   if (response.status === 401 && authenticated && retry && path !== '/auth/refresh' && await refreshAccessToken()) {
     try { response = await send(); }
-    catch { throw new ApiError(`Cannot reach BarterShelf API at ${API_URL}. Check the backend is running and set expo.extra.apiUrl to your computer's LAN IP for a physical phone.`); }
+    catch (error) {
+      console.warn(`[API] ${options.method ?? 'GET'} ${API_URL}${path} retry failed:`, error);
+      const detail = error instanceof Error && error.message ? ` (${error.message})` : '';
+      throw new ApiError(`Cannot reach BarterShelf API at ${API_URL}${detail}. Check the backend is running and set expo.extra.apiUrl to your computer's LAN IP for a physical phone.`);
+    }
   } else if (response.status === 401 && authenticated && retry && path !== '/auth/refresh') {
     await clearSession();
   }
@@ -194,7 +225,7 @@ export async function updateRadiusPreference(radiusPreference: number) {
   session.user.radiusPreference = radiusPreference; await persistSession();
 }
 
-export async function fetchNearbyListingsPage(location: NeighborhoodLocation, radius: number, filters: { condition?: string; transactionType?: string; q?: string }, limit = 20, skip = 0) {
+export async function fetchNearbyListingsPage(location: NeighborhoodLocation, radius: number, filters: { condition?: string; transactionType?: string; category?: string; q?: string }, limit = 20, skip = 0) {
   const query = new URLSearchParams({ lat: String(location.latitude), lng: String(location.longitude), radius: String(radius), limit: String(limit), skip: String(skip), ...Object.fromEntries(Object.entries(filters).filter(([, value]) => Boolean(value)) as [string, string][]) });
   const result = await request<{ listings: Record<string, unknown>[]; hasMore: boolean; nextSkip: number | null }>(`/listings/nearby?${query}`);
   return { ...result, listings: result.listings.map(normalizeListing) };
@@ -206,11 +237,93 @@ export async function fetchNearbyListings(location: NeighborhoodLocation, radius
 export async function fetchMyListings() { const result = await request<{ listings: Record<string, unknown>[] }>('/listings/mine'); return result.listings.map(normalizeListing); }
 export async function updateListingStatus(id: string,status: Listing['status']) { const result=await request<{listing:Record<string,unknown>}>(`/listings/${id}/status`,{method:'PATCH',body:JSON.stringify({status})});return normalizeListing(result.listing); }
 export async function fetchListing(id: string) { const result = await request<{ listing: Record<string, unknown> }>(`/listings/${id}`); return normalizeListing(result.listing); }
+function imageMetadata(uri: string, index: number) {
+  const clean = uri.split('?')[0].split('#')[0];
+  const extMatch = /\.([a-z0-9]+)$/i.exec(clean);
+  const rawExt = extMatch?.[1]?.toLowerCase();
+  const map: Record<string, { ext: string; type: string }> = {
+    jpg: { ext: 'jpg', type: 'image/jpeg' },
+    jpeg: { ext: 'jpg', type: 'image/jpeg' },
+    png: { ext: 'png', type: 'image/png' },
+    webp: { ext: 'webp', type: 'image/webp' },
+    gif: { ext: 'gif', type: 'image/gif' },
+    heic: { ext: 'heic', type: 'image/heic' },
+    heif: { ext: 'heif', type: 'image/heif' },
+    avif: { ext: 'avif', type: 'image/avif' },
+  };
+  const info = (rawExt && map[rawExt]) || { ext: 'jpg', type: 'image/jpeg' };
+  return { name: `listing-${Date.now()}-${index}.${info.ext}`, type: info.type };
+}
+function sendMultipartWithXhr<T>(path: string, buildForm: () => FormData, authenticated = true, retry = true): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_URL}${path}`);
+    if (authenticated && session) xhr.setRequestHeader('Authorization', `Bearer ${session.token}`);
+    xhr.onload = async () => {
+      if (xhr.status === 401 && authenticated && retry) {
+        if (await refreshAccessToken()) {
+          sendMultipartWithXhr<T>(path, buildForm, authenticated, false).then(resolve, reject);
+          return;
+        }
+        await clearSession();
+      }
+      let payload: Record<string, any> = {};
+      try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : {}; } catch { payload = {}; }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new ApiError(payload.error ?? `Request failed (${xhr.status}).`, xhr.status));
+        return;
+      }
+      resolve(payload as T);
+    };
+    xhr.onerror = () => {
+      reject(new ApiError(`Cannot reach BarterShelf API at ${API_URL}. Check the backend is running and set expo.extra.apiUrl to your computer's LAN IP for a physical phone.`));
+    };
+    xhr.ontimeout = () => {
+      reject(new ApiError('Photo upload timed out. Check your connection and try again.'));
+    };
+    xhr.send(buildForm());
+  });
+}
 export async function uploadImages(uris: string[]) {
   if (!uris.length) return [];
-  const form = new FormData();
-  for (const [index, uri] of uris.entries()) form.append('images', { uri, name: `listing-${Date.now()}-${index}.jpg`, type: 'image/jpeg' } as unknown as Blob);
-  const result = await request<{ images: string[] }>('/uploads/images', { method: 'POST', body: form }); return result.images;
+  const localIndices: number[] = [];
+  const localUris: string[] = [];
+  uris.forEach((uri, index) => {
+    if (!/^https?:\/\//i.test(uri)) {
+      localIndices.push(index);
+      localUris.push(uri);
+    }
+  });
+  if (!localUris.length) return uris;
+
+  let uploaded: string[];
+  if (Platform.OS === 'web') {
+    const form = new FormData();
+    await Promise.all(localUris.map(async (uri, index) => {
+      const { name, type } = imageMetadata(uri, index);
+      const blob = await (await fetch(uri)).blob();
+      form.append('images', blob.type ? blob : new Blob([blob], { type }), name);
+    }));
+    const result = await request<{ images: string[] }>('/uploads/images', { method: 'POST', body: form });
+    uploaded = result.images;
+  } else {
+    const buildForm = () => {
+      const form = new FormData();
+      for (const [index, uri] of localUris.entries()) {
+        const { name, type } = imageMetadata(uri, index);
+        form.append('images', { uri, name, type } as unknown as Blob);
+      }
+      return form;
+    };
+    const result = await sendMultipartWithXhr<{ images: string[] }>('/uploads/images', buildForm);
+    uploaded = result.images;
+  }
+
+  const merged = [...uris];
+  localIndices.forEach((originalIndex, i) => {
+    if (uploaded[i]) merged[originalIndex] = uploaded[i];
+  });
+  return merged;
 }
 export async function publishListings(listings: ListingDraft[]) { const result = await request<{ listings: Record<string, unknown>[] }>('/listings', { method: 'POST', body: JSON.stringify(listings) }); return result.listings.map(normalizeListing); }
 export async function fetchSalesSummary(): Promise<SalesSummary> {
@@ -226,11 +339,11 @@ export async function setRentalDepositState(id: string, state: 'held_in_escrow' 
 }
 export async function fetchChats(): Promise<ChatThread[]> {
   const result = await request<{ chats: Record<string, any>[] }>('/chats');
-  return result.chats.map(chat => ({ id: String(chat._id ?? chat.id), listing: { id: String(chat.listingId?._id ?? ''), title: chat.listingId?.title ?? 'Listing', images: chat.listingId?.images ?? [], ownerId: String(chat.listingId?.ownerId ?? '') }, participants: (chat.participants ?? []).map((person: Record<string, any>) => ({ id: String(person._id), username: person.username, role: person.role, vendorVerified: person.vendorVerified })), lastMessage: chat.lastMessage ?? '', updatedAt: chat.updatedAt }));
+  return result.chats.map(chat => ({ id: String(chat._id ?? chat.id), listing: { id: String(chat.listingId?._id ?? ''), title: chat.listingId?.title ?? 'Listing', images: chat.listingId?.images ?? [], ownerId: String(chat.listingId?.ownerId ?? '') }, participants: (chat.participants ?? []).map((person: Record<string, any>) => ({ id: String(person._id), username: person.username, avatarUrl: person.avatarUrl, role: person.role, vendorVerified: person.vendorVerified })), lastMessage: chat.lastMessage ?? '', updatedAt: chat.updatedAt }));
 }
 export async function createChat(listingId: string): Promise<ChatThread> {
   const result = await request<{ chat: Record<string, any> }>('/chats', { method: 'POST', body: JSON.stringify({ listingId }) });
-  const chat = result.chat; return { id: String(chat._id), listing: { id: String(chat.listingId?._id), title: chat.listingId?.title ?? 'Listing', images: chat.listingId?.images ?? [], ownerId: String(chat.listingId?.ownerId) }, participants: (chat.participants ?? []).map((person: Record<string, any>) => ({ id: String(person._id), username: person.username, role: person.role, vendorVerified: person.vendorVerified })), lastMessage: chat.lastMessage ?? '', updatedAt: chat.updatedAt };
+  const chat = result.chat; return { id: String(chat._id), listing: { id: String(chat.listingId?._id), title: chat.listingId?.title ?? 'Listing', images: chat.listingId?.images ?? [], ownerId: String(chat.listingId?.ownerId) }, participants: (chat.participants ?? []).map((person: Record<string, any>) => ({ id: String(person._id), username: person.username, avatarUrl: person.avatarUrl, role: person.role, vendorVerified: person.vendorVerified })), lastMessage: chat.lastMessage ?? '', updatedAt: chat.updatedAt };
 }
 export async function fetchChatMessages(chatId: string): Promise<ChatMessage[]> {
   const result = await request<{ messages: Record<string, any>[] }>(`/chats/${chatId}/messages`);
@@ -249,5 +362,5 @@ export async function findBundles(requestedItems: RequestedBundleItem[], locatio
 function normalizeListing(raw: Record<string, any>): Listing {
   const owner = raw.ownerId && typeof raw.ownerId === 'object' ? raw.ownerId : null;
   const location = raw.location?.coordinates ? { latitude: raw.location.coordinates[1], longitude: raw.location.coordinates[0], localityName: raw.localityName ?? '' } : raw.location;
-  return { ...raw, id: String(raw._id ?? raw.id), ownerId: String(owner?._id ?? raw.ownerId), ownerName: owner?.username ?? raw.ownerName ?? 'Neighbor', ownerRole: owner?.role, vendorVerified: owner?.vendorVerified, location, createdAt: raw.createdAt ?? new Date().toISOString() } as Listing;
+  return { ...raw, id: String(raw._id ?? raw.id), ownerId: String(owner?._id ?? raw.ownerId), ownerName: owner?.username ?? raw.ownerName ?? 'Neighbor', ownerRole: owner?.role, ownerAvatarUrl: owner?.avatarUrl, vendorVerified: owner?.vendorVerified, ownerVerified: owner?.isVerified, ownerAverageRating: owner?.averageRating, ownerReviewCount: owner?.reviewCount, ownerCreatedAt: owner?.createdAt, ownerResponseTimeMinutes: raw.ownerResponseTimeMinutes, location, createdAt: raw.createdAt ?? new Date().toISOString() } as Listing;
 }

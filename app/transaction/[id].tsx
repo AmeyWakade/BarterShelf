@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Button, colors, Field } from '@/components/ui';
 import { fetchMyTransactionReview, getSession, getTransaction, setRentalDepositState, submitReview } from '@/services/api';
 import type { SalesTransaction } from '@/types';
+import { formatCurrency, formatLabel } from '@/utils/formatters';
 
 export default function TransactionDetails() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -62,20 +63,20 @@ export default function TransactionDetails() {
     <Text style={{ color: colors.ink, fontSize: 25, fontWeight: '900', marginTop: 5 }}>{listing?.title ?? 'Neighborhood item'}</Text>
     {!!error && <Text accessibilityRole="alert" style={{ marginTop: 14, color: colors.alertText }}>{error}</Text>}
     {transaction && <View style={{ marginTop: 18, padding: 17, borderRadius: 18, backgroundColor: colors.white, gap: 12 }}>
-      <Row label="Type" value={transaction.type.toUpperCase()} />
-      <Row label="Amount" value={`₹${transaction.amount.toLocaleString('en-IN')}`} />
-      <Row label="Status" value={transaction.status.replaceAll('_', ' ').toUpperCase()} />
-      <Row label="Listing status" value={(listing?.status ?? 'active').toUpperCase()} />
+      <Row label="Type" value={formatLabel(transaction.type)} />
+      <Row label="Amount" value={formatCurrency(transaction.amount)} />
+      <Row label="Status" value={formatLabel(transaction.status)} />
+      <Row label="Listing status" value={formatLabel(listing?.status ?? 'active')} />
       {transaction.type === 'rental' && <>
-        <Row label="Security deposit" value={`₹${(transaction.depositAmount ?? 0).toLocaleString('en-IN')}`} />
-        <Row label="Deposit tracking" value={state.replaceAll('_', ' ').toUpperCase()} />
+        <Row label="Security deposit" value={formatCurrency(transaction.depositAmount ?? 0)} />
+        <Row label="Deposit tracking" value={formatLabel(state)} />
       </>}
     </View>}
     {transaction?.type === 'rental' && (transaction.depositAmount ?? 0) > 0 && currentId === sellerId && <View style={{ marginTop: 18, gap: 9 }}>
       <Text style={{ fontSize: 14, fontWeight: '900', color: colors.ink }}>Update deposit tracking</Text>
-      {state === 'not_collected' && <Button title={busy ? 'Updating…' : 'Mark held in escrow'} disabled={busy} onPress={() => void updateDeposit('held_in_escrow')} />}
+      {state === 'not_collected' && <Button title="Mark deposit protected" loading={busy} disabled={busy} onPress={() => void updateDeposit('held_in_escrow')} />}
       {state === 'held_in_escrow' && <>
-        <Button title={busy ? 'Updating…' : 'Mark refunded to renter'} disabled={busy} onPress={() => void updateDeposit('refunded_to_buyer')} />
+        <Button title="Mark refunded to renter" loading={busy} disabled={busy} onPress={() => void updateDeposit('refunded_to_buyer')} />
         <Button title="Record deduction for damage" disabled={busy} onPress={() => void updateDeposit('deducted_for_damage')} />
       </>}
       <Text style={{ color: colors.muted, fontSize: 11 }}>This records the deposit state. It does not move money or provide payment escrow.</Text>
@@ -85,7 +86,7 @@ export default function TransactionDetails() {
       {existingReview ? <Text style={{ color: colors.green, fontWeight: '800' }}>{'★'.repeat(existingReview.rating)}{'☆'.repeat(5 - existingReview.rating)}  {existingReview.rating}/5{existingReview.comment ? ` · ${existingReview.comment}` : ''}</Text> : <>
         <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', gap: 10 }}>{[1, 2, 3, 4, 5].map(value => <Pressable key={value} accessibilityRole="radio" accessibilityState={{ selected: rating === value }} accessibilityLabel={`${value} stars`} onPress={() => setRating(value)}><Text style={{ color: value <= rating ? colors.orange : colors.line, fontSize: 30 }}>★</Text></Pressable>)}</View>
         <Field label="Optional note" value={comment} onChangeText={setComment} placeholder="How did the handoff go?" multiline maxLength={1000} />
-        <Button title={busy ? 'Submitting…' : 'Submit review'} disabled={busy} onPress={() => void sendReview()} />
+        <Button title="Submit review" loading={busy} disabled={busy} onPress={() => void sendReview()} />
       </>}
     </View>}
   </ScrollView>;

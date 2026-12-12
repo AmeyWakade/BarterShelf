@@ -11,6 +11,7 @@ const inputSchema = z.object({
   targetId: z.string().regex(/^[0-9a-f]{24}$/i),
   targetType: z.enum(['listing', 'chat_message']),
   reason: z.enum(['spam', 'scam', 'inappropriate_content', 'offensive']),
+  details: z.string().trim().max(2000).optional().default(''),
 });
 
 router.post('/', requireAuth, async (req, res) => {

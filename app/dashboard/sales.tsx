@@ -1,4 +1,110 @@
-import React,{useCallback,useEffect,useState} from 'react';import { Alert,Pressable,RefreshControl,ScrollView,Text,View } from 'react-native';import { router } from 'expo-router';import { colors } from '@/components/ui';import { Button } from '@/components/ui';import { approveTransaction,completeTransaction,fetchMyListings,fetchSalesSummary,updateListingStatus } from '@/services/api';import type { Listing,SalesSummary } from '@/types';
-const statusLabel=(status:string)=>status==='active'?'Active':status==='sold'?'Sold':status==='rented'?'Rented out':'Inactive';
-export default function SalesDashboard(){const [summary,setSummary]=useState<SalesSummary|undefined>(),[listings,setListings]=useState<Listing[]>([]),[loading,setLoading]=useState(true),[refreshing,setRefreshing]=useState(false),[busyId,setBusyId]=useState('');const load=useCallback(async()=>{try{const [sales,mine]=await Promise.all([fetchSalesSummary(),fetchMyListings()]);setSummary(sales);setListings(mine)}catch(error){Alert.alert('Could not load sales dashboard',error instanceof Error?error.message:'Please try again.')}finally{setLoading(false);setRefreshing(false)}},[]);useEffect(()=>{load()},[load]);async function setStatus(id:string,status:'inactive'|'active'){setBusyId(id);try{await updateListingStatus(id,status);await load()}catch(error){Alert.alert('Could not update listing',error instanceof Error?error.message:'Please try again.')}finally{setBusyId('')}}async function approve(id:string){setBusyId(id);try{await approveTransaction(id);await load()}catch(error){Alert.alert('Could not approve pickup',error instanceof Error?error.message:'Please try again.')}finally{setBusyId('')}}async function complete(id:string){setBusyId(id);try{await completeTransaction(id);await load()}catch(error){Alert.alert('Could not complete pickup',error instanceof Error?error.message:'Please try again.')}finally{setBusyId('')}}return <ScrollView contentContainerStyle={{padding:22,paddingTop:62,paddingBottom:40,backgroundColor:colors.cream}} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={()=>{setRefreshing(true);load()}} tintColor={colors.green}/>}><Text style={{fontSize:12,fontWeight:'800',color:colors.muted}}>SELLER DASHBOARD</Text><Text style={{fontSize:29,fontWeight:'900',color:colors.ink,marginTop:7}}>Sales & handoffs</Text><View style={{backgroundColor:colors.green,borderRadius:22,padding:20,marginTop:22}}><Text style={{fontSize:12,color:'#d5ed9f',fontWeight:'700'}}>COMPLETED SALE EARNINGS</Text><Text style={{fontSize:34,color:'white',fontWeight:'900',marginTop:7}}>₹{(summary?.earnings??0).toLocaleString('en-IN')}</Text></View><View style={{flexDirection:'row',gap:11,marginTop:12}}><Metric label="Pending pickup" value={String(summary?.pendingPickup??0)}/><Metric label="Active listings" value={String(listings.filter(item=>item.status==='active').length)}/></View><Text style={{fontSize:18,fontWeight:'900',color:colors.ink,marginTop:26,marginBottom:10}}>Listing status</Text>{loading?<Text style={{color:colors.muted,paddingVertical:15}}>Loading your listings…</Text>:listings.length===0?<Text style={{color:colors.muted,paddingVertical:12}}>Your listings will show here after you publish your first batch.</Text>:listings.map(item=><View key={item.id} style={{padding:14,backgroundColor:colors.white,borderRadius:16,marginBottom:8,flexDirection:'row',alignItems:'center',gap:10}}><View style={{flex:1}}><Text numberOfLines={1} style={{fontWeight:'800',color:colors.ink}}>{item.title}</Text><Text style={{fontSize:11,color:colors.muted,marginTop:4}}>{item.category} · {item.transactionTypes.join(' / ')}</Text></View><View style={{alignItems:'flex-end',gap:6}}><Text style={{fontSize:11,fontWeight:'900',color:item.status==='active'?colors.green:colors.muted}}>{statusLabel(item.status)}</Text>{item.status==='sold'&&<Pressable onPress={()=>setStatus(item.id,'inactive')}><Text style={{fontSize:11,color:colors.orange,fontWeight:'800'}}>Unlist</Text></Pressable>}{item.status==='active'&&<Pressable onPress={()=>setStatus(item.id,'inactive')}><Text style={{fontSize:11,color:colors.muted,fontWeight:'800'}}>Unlist</Text></Pressable>}</View></View>)}<Text style={{fontSize:18,fontWeight:'900',color:colors.ink,marginTop:20,marginBottom:10}}>Pickup queue</Text>{summary?.transactions.filter(tx=>tx.status==='pending_pickup'||tx.status==='approved').length?summary.transactions.filter(tx=>tx.status==='pending_pickup'||tx.status==='approved').map(tx=>{const listing=typeof tx.listingId==='object'?tx.listingId:undefined;return <View key={tx.id} style={{padding:15,backgroundColor:colors.white,borderRadius:17,marginBottom:9}}><Text style={{fontSize:14,fontWeight:'900',color:colors.ink}}>{listing?.title??'Listing pickup'}</Text><Text style={{fontSize:11,color:colors.muted,marginTop:4}}>{tx.type==='rental'?'Rental':tx.type==='swap'?'Swap':'Sale'} · {tx.status==='pending_pickup'?'Awaiting your approval':'Approved'} · Buyer {tx.buyerId?.username??'neighbor'} · ₹{tx.amount.toLocaleString('en-IN')}</Text><View style={{marginTop:11}}><Button title={busyId===tx.id?'Updating…':tx.status==='pending_pickup'?'Approve pickup request':'Mark handoff complete'} disabled={Boolean(busyId)} onPress={()=>tx.status==='pending_pickup'?approve(tx.id):complete(tx.id)}/></View></View>}):<Text style={{fontSize:12,color:colors.muted,paddingVertical:11}}>No pickups waiting right now.</Text>}</ScrollView>}
-function Metric({label,value}:{label:string;value:string}){return <View style={{flex:1,padding:16,backgroundColor:colors.white,borderRadius:17}}><Text style={{fontSize:11,color:colors.muted}}>{label}</Text><Text style={{fontSize:23,fontWeight:'900',color:colors.ink,marginTop:6}}>{value}</Text></View>}
+import React, { useCallback, useState } from 'react';
+import { useFocusEffect, router } from 'expo-router';
+import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { Button, colors } from '@/components/ui';
+import { EmptyState } from '@/components/EmptyState';
+import { SmartImage } from '@/components/SmartImage';
+import { fetchMyListings, fetchSalesSummary, updateListingStatus } from '@/services/api';
+import { formatCurrency, formatLabel, formatRelativeTime } from '@/utils/formatters';
+import type { Listing, SalesSummary } from '@/types';
+
+export default function SalesDashboard() {
+  const [summary, setSummary] = useState<SalesSummary>();
+  const [listings, setListings] = useState<Listing[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyId, setBusyId] = useState('');
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const [sales, mine] = await Promise.all([fetchSalesSummary(), fetchMyListings()]);
+      setSummary(sales);
+      setListings(mine);
+      setError('');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Please try again.');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useFocusEffect(React.useCallback(() => { void load(); }, [load]));
+
+  async function changeStatus(listing: Listing) {
+    const status = listing.status === 'active' || listing.status === 'sold' ? 'inactive' : 'active';
+    setBusyId(listing.id);
+    try { await updateListingStatus(listing.id, status); await load(); }
+    catch (cause) { Alert.alert('Could not update listing', cause instanceof Error ? cause.message : 'Please try again.'); }
+    finally { setBusyId(''); }
+  }
+
+  const activeCount = listings.filter(item => item.status === 'active').length;
+  const completedCount = summary?.transactions.filter(item => item.status === 'completed').length ?? 0;
+  const recentSales = summary?.transactions.filter(item => item.status === 'completed').slice(0, 3) ?? [];
+
+  return <ScrollView style={{ flex: 1, backgroundColor: colors.surfaceBase }} contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 58, paddingBottom: 40 }} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); }} tintColor={colors.mint} />}>
+    <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '900', letterSpacing: 1.4 }}>SELLER SPACE</Text>
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 5 }}><View><Text style={{ color: colors.ink, fontSize: 28, fontWeight: '900' }}>Sales</Text><Text style={{ color: colors.muted, fontSize: 12, marginTop: 4 }}>Your listings and earnings at a glance.</Text></View><View style={{ width: 43, height: 43, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.lime }}><Ionicons name="stats-chart" size={20} color={colors.mint} /></View></View>
+
+    <View style={{ backgroundColor: colors.surfaceCard, borderRadius: 23, padding: 19, marginTop: 21, borderWidth: 1, borderColor: colors.borderSubtle, overflow: 'hidden' }}>
+      <View style={{ position: 'absolute', right: -28, top: -43, width: 130, height: 130, borderRadius: 70, backgroundColor: colors.glow, opacity: 0.12 }} />
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}><Text style={{ color: colors.muted, fontSize: 10, fontWeight: '900', letterSpacing: 1 }}>COMPLETED EARNINGS</Text><Ionicons name="wallet-outline" size={18} color={colors.mint} /></View>
+      <Text style={{ color: colors.mint, fontSize: 34, fontWeight: '900', marginTop: 8, fontVariant: ['tabular-nums'] }}>{formatCurrency(summary?.earnings ?? 0)}</Text>
+      <View style={{ height: 1, backgroundColor: colors.borderSubtle, marginVertical: 15 }} />
+      <Pressable accessibilityRole="button" onPress={() => router.push('/(tabs)/handoffs')} style={{ flexDirection: 'row', alignItems: 'center', gap: 11 }}>
+        <View style={{ width: 38, height: 38, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.lime }}><Ionicons name="hand-left-outline" size={18} color={colors.mint} /></View>
+        <View style={{ flex: 1 }}><Text style={{ color: colors.ink, fontSize: 12, fontWeight: '800' }}>Pickup handoffs</Text><Text style={{ color: colors.muted, fontSize: 10, marginTop: 3 }}>Requests that need your attention</Text></View>
+        <View style={{ minWidth: 28, height: 28, paddingHorizontal: 8, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.lime }}><Text style={{ color: colors.mint, fontSize: 12, fontWeight: '900' }}>{summary?.pendingPickup ?? 0}</Text></View>
+        <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+      </Pressable>
+    </View>
+
+    <View style={{ flexDirection: 'row', gap: 10, marginTop: 11 }}>
+      <Metric icon="pricetag-outline" label="Active listings" value={String(activeCount)} />
+      <Metric icon="checkmark-circle-outline" label="Completed sales" value={String(completedCount)} />
+    </View>
+
+    <SectionHeader title="Your listings" subtitle={`${listings.length} total`} action="Add item" onAction={() => router.push('/listing/create')} />
+    {error ? <View style={{ padding: 15, borderRadius: 16, backgroundColor: colors.alertSurface, marginTop: 12 }}><Text style={{ color: colors.alertText, fontSize: 12 }}>{error}</Text><Pressable onPress={() => void load()} style={{ paddingTop: 8 }}><Text style={{ color: colors.mint, fontWeight: '800' }}>Try again</Text></Pressable></View>
+      : loading ? <View style={{ paddingVertical: 28, alignItems: 'center' }}><ActivityIndicator color={colors.mint} /><Text style={{ color: colors.muted, marginTop: 9, fontSize: 12 }}>Loading your seller space…</Text></View>
+        : listings.length === 0 ? <View style={{ marginTop: 8 }}><EmptyState icon="pricetag-outline" title="Your shelf is ready" subtitle="Create your first listing and start trading with neighbors." actionLabel="Create a listing" onAction={() => router.push('/listing/create')} /></View>
+          : listings.map(listing => <ListingRow key={listing.id} listing={listing} busy={busyId === listing.id} onStatusChange={() => void changeStatus(listing)} />)}
+
+    {recentSales.length > 0 && <><SectionHeader title="Recent sales" subtitle="Your latest completed transactions" />{recentSales.map(sale => {
+      const listing = typeof sale.listingId === 'object' ? sale.listingId : undefined;
+      return <View key={sale.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 11, padding: 12, borderRadius: 16, backgroundColor: colors.surfaceCard, borderWidth: 1, borderColor: colors.borderSubtle, marginBottom: 8 }}>
+        <View style={{ width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.lime }}><Ionicons name="checkmark" size={20} color={colors.mint} /></View>
+        <View style={{ flex: 1 }}><Text numberOfLines={1} style={{ color: colors.ink, fontSize: 12, fontWeight: '800' }}>{listing?.title ?? 'Completed sale'}</Text><Text style={{ color: colors.muted, fontSize: 10, marginTop: 4 }}>{sale.buyerId?.username ?? 'Neighbor'} · {formatRelativeTime(sale.createdAt)}</Text></View>
+        <Text style={{ color: colors.mint, fontSize: 12, fontWeight: '900' }}>{formatCurrency(sale.amount)}</Text>
+      </View>;
+    })}</>}
+  </ScrollView>;
+}
+
+function Metric({ icon, label, value }: { icon: React.ComponentProps<typeof Ionicons>['name']; label: string; value: string }) {
+  return <View style={{ flex: 1, minHeight: 93, padding: 14, borderRadius: 17, backgroundColor: colors.surfaceCard, borderWidth: 1, borderColor: colors.borderSubtle }}><Ionicons name={icon} size={16} color={colors.mint} /><Text style={{ color: colors.ink, fontSize: 22, fontWeight: '900', marginTop: 7 }}>{value}</Text><Text style={{ color: colors.muted, fontSize: 10, marginTop: 2 }}>{label}</Text></View>;
+}
+
+function SectionHeader({ title, subtitle, action, onAction }: { title: string; subtitle?: string; action?: string; onAction?: () => void }) {
+  return <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginTop: 25, marginBottom: 11 }}><View><Text style={{ color: colors.ink, fontSize: 17, fontWeight: '900' }}>{title}</Text>{subtitle && <Text style={{ color: colors.muted, fontSize: 10, marginTop: 3 }}>{subtitle}</Text>}</View>{action && onAction && <Pressable accessibilityRole="button" onPress={onAction} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}><Text style={{ color: colors.mint, fontSize: 11, fontWeight: '800' }}>{action}</Text><Ionicons name="add" size={14} color={colors.mint} /></Pressable>}</View>;
+}
+
+function ListingRow({ listing, busy, onStatusChange }: { listing: Listing; busy: boolean; onStatusChange: () => void }) {
+  const active = listing.status === 'active';
+  const price = listing.transactionTypes.includes('rent') ? `${formatCurrency(listing.rentalDetails?.pricePerDay ?? 0)}/day` : listing.price > 0 ? formatCurrency(listing.price) : 'Exchange';
+  return <View style={{ flexDirection: 'row', gap: 11, padding: 10, borderRadius: 17, backgroundColor: colors.surfaceCard, borderWidth: 1, borderColor: colors.borderSubtle, marginBottom: 9 }}>
+    <SmartImage uri={listing.images[0]} category={listing.category} style={{ width: 66, height: 66, borderRadius: 13 }} iconSize={23} />
+    <View style={{ flex: 1, justifyContent: 'center' }}>
+      <Text numberOfLines={1} style={{ color: colors.ink, fontSize: 12, fontWeight: '800' }}>{listing.title}</Text>
+      <Text style={{ color: colors.mint, fontSize: 11, fontWeight: '900', marginTop: 4 }}>{price}</Text>
+      <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 9, marginTop: 3 }}>{listing.category} · {listing.transactionTypes.map(formatLabel).join(' / ')}</Text>
+    </View>
+    <View style={{ alignItems: 'flex-end', justifyContent: 'center', gap: 9 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}><View style={{ width: 6, height: 6, borderRadius: 4, backgroundColor: active ? colors.mint : colors.muted }} /><Text style={{ color: active ? colors.mint : colors.muted, fontSize: 9, fontWeight: '800' }}>{formatLabel(listing.status)}</Text></View>
+      {(active || listing.status === 'inactive' || listing.status === 'sold') && <Pressable accessibilityRole="button" disabled={busy} onPress={onStatusChange} style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9, backgroundColor: colors.lime, opacity: busy ? 0.55 : 1 }}><Text style={{ color: colors.ink, fontSize: 9, fontWeight: '800' }}>{busy ? 'Saving…' : active ? 'Pause' : listing.status === 'sold' ? 'Archive' : 'Relist'}</Text></Pressable>}
+    </View>
+  </View>;
+}

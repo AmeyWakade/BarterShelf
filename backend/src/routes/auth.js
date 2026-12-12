@@ -7,6 +7,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
 import { User } from '../models/User.js';
 import { requireAuth } from '../middleware/auth.js';
+import { deleteListingImages } from './uploads.js';
 
 const router = Router();
 const registerSchema = z.object({
@@ -24,11 +25,31 @@ const GOOGLE_JWKS = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth
 const APPLE_JWKS = createRemoteJWKSet(new URL('https://appleid.apple.com/auth/keys'));
 
 function hash(value) { return createHash('sha256').update(value).digest('hex'); }
+function usernameKey(value) { return value.trim().toLocaleLowerCase('en-US'); }
+function escapeRegex(value) { return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+async function usernameExists(value, excludeId) {
+  const key = usernameKey(value);
+  const filter = { $or: [{ usernameKey: key }, { username: { $regex: `^${escapeRegex(value.trim())}$`, $options: 'i' } }] };
+  if (excludeId) filter._id = { $ne: excludeId };
+  return Boolean(await User.exists(filter));
+}
+async function uniqueProviderUsername(value) {
+  const trimmed = value.trim().replace(/\s+/g, ' ').slice(0, 40);
+  const base = trimmed.length >= 2 ? trimmed : 'Neighbor';
+  for (let suffix = 0; suffix < 100; suffix += 1) {
+    const tail = suffix === 0 ? '' : ` ${suffix + 1}`;
+    const candidate = `${base.slice(0, 40 - tail.length)}${tail}`;
+    if (!(await usernameExists(candidate))) return { username: candidate, usernameKey: usernameKey(candidate) };
+  }
+  const candidate = `Neighbor ${randomInt(10000, 99999)}`;
+  return { username: candidate, usernameKey: usernameKey(candidate) };
+}
 function accessToken(user) {
   return jwt.sign({ sub: user.id, typ: 'access' }, process.env.JWT_SECRET, { expiresIn: '15m', issuer: 'bartershelf-api', audience: 'bartershelf-mobile' });
 }
 function publicUser(user) {
-  return { id: user.id, username: user.username, email: user.email, role: user.role, isVerified: Boolean(user.isVerified), isAdmin: Boolean(user.isAdmin), isBanned: Boolean(user.isBanned), averageRating: user.averageRating ?? 0, reviewCount: user.reviewCount ?? 0, vendorVerified: user.vendorVerified, location: user.location, radiusPreference: user.radiusPreference };
+  const vendorSubscriptionActive = Boolean(user.vendorSubscription?.active && user.vendorSubscription.expiresAt && new Date(user.vendorSubscription.expiresAt).getTime() > Date.now());
+  return { id: user.id, username: user.username, email: user.email, avatarUrl: user.avatarUrl || '', role: user.role, isVerified: Boolean(user.isVerified), isAdmin: Boolean(user.isAdmin), isBanned: Boolean(user.isBanned), averageRating: user.averageRating ?? 0, reviewCount: user.reviewCount ?? 0, vendorVerified: user.vendorVerified, vendorSubscriptionActive, vendorSubscriptionExpiresAt: user.vendorSubscription?.expiresAt ?? undefined, location: user.location, radiusPreference: user.radiusPreference };
 }
 async function issueSession(user) {
   const token = accessToken(user);
@@ -46,7 +67,7 @@ async function sendOtp(email, code, purpose) {
     return;
   }
   const transporter = nodemailer.createTransport({ host, port, secure: port === 465, auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } });
-  const subject = purpose === 'verify_email' ? 'Verify your BarterShelf email' : 'Reset your BarterShelf password';
+  const subject = purpose === 'verify_email' ? 'Verify your BarterShelf email' : purpose === 'change_email' ? 'Verify your new BarterShelf email' : 'Reset your BarterShelf password';
   try {
     await transporter.sendMail({ from: process.env.MAIL_FROM, to: email, subject, text: `Your BarterShelf code is ${code}. It expires in 10 minutes. If you did not request this, ignore this message.` });
   } catch (error) {
@@ -94,9 +115,10 @@ router.post('/register', async (req, res) => {
   const data = registerSchema.parse(req.body);
   const email = data.email.toLowerCase();
   if (await User.exists({ email })) return res.status(409).json({ error: 'An account with this email already exists. Sign in or reset your password.' });
+  if (await usernameExists(data.username)) return res.status(409).json({ error: 'That username is already taken. Choose another one.' });
   const passwordHash = await bcrypt.hash(data.password, 12);
   const code = generateOtp();
-  const user = await User.create({ ...data, email, passwordHash, isVerified: false, authProviders: ['password'] });
+  const user = await User.create({ ...data, usernameKey: usernameKey(data.username), email, passwordHash, isVerified: false, authProviders: ['password'] });
   setOtp(user, code, 'verify_email');
   await user.save();
   try { await sendOtp(email, code, 'verify_email'); }
@@ -188,8 +210,8 @@ router.post('/oauth/:provider', async (req, res) => {
     let user = await User.findOne({ email }).select('+refreshToken');
     if (!user) {
       const providerName = typeof payload.name === 'string' ? payload.name : (typeof payload.given_name === 'string' ? payload.given_name : email.split('@')[0]);
-      const candidateName = providerName.trim().slice(0, 40);
-      user = await User.create({ email, username: candidateName.length >= 2 ? candidateName : 'Neighbor', role, isVerified: true, authProviders: [provider] });
+      const candidate = await uniqueProviderUsername(providerName);
+      user = await User.create({ email, ...candidate, role, isVerified: true, authProviders: [provider] });
     } else {
       if (user.isBanned) return res.status(403).json({ error: 'This account has been suspended.' });
       if (!user.isVerified) { user.isVerified = true; clearOtp(user); }
@@ -209,13 +231,82 @@ router.post('/logout', requireAuth, async (req, res) => {
 
 router.get('/me', requireAuth, (req, res) => res.json({ user: publicUser(req.user) }));
 
+router.post('/me/email-change', requireAuth, async (req, res) => {
+  const { email: rawEmail } = z.object({ email: z.email().max(254) }).parse(req.body);
+  const email = rawEmail.toLowerCase();
+  if (email === req.user.email.toLowerCase()) return res.status(400).json({ error: 'This is already your current email address.' });
+  if (await User.exists({ email, _id: { $ne: req.user.id } })) return res.status(409).json({ error: 'An account with this email already exists.' });
+
+  const user = await User.findById(req.user.id).select('+emailChangeOtpHash +emailChangeOtpExpiresAt +emailChangeOtpAttempts +pendingEmail');
+  if (!user) return res.status(401).json({ error: 'Your session has expired. Sign in again.' });
+  const code = generateOtp();
+  user.pendingEmail = email;
+  user.emailChangeOtpHash = await bcrypt.hash(code, 12);
+  user.emailChangeOtpExpiresAt = new Date(Date.now() + OTP_TTL_MS);
+  user.emailChangeOtpAttempts = 0;
+  await user.save();
+  try { await sendOtp(email, code, 'change_email'); }
+  catch (error) {
+    user.pendingEmail = undefined;
+    user.emailChangeOtpHash = undefined;
+    user.emailChangeOtpExpiresAt = undefined;
+    user.emailChangeOtpAttempts = 0;
+    await user.save();
+    throw error;
+  }
+  res.json({ message: 'A verification code has been sent to the new email address.' });
+});
+
+router.post('/me/email-change/verify', requireAuth, async (req, res) => {
+  const { email: rawEmail, otp } = z.object({ email: z.email().max(254), otp: otpSchema }).parse(req.body);
+  const user = await User.findById(req.user.id).select('+emailChangeOtpHash +emailChangeOtpExpiresAt +emailChangeOtpAttempts +pendingEmail');
+  if (!user || !user.pendingEmail || user.pendingEmail !== rawEmail.toLowerCase() || !user.emailChangeOtpHash || !user.emailChangeOtpExpiresAt) {
+    return res.status(400).json({ error: 'Request a new verification code for that email address.' });
+  }
+  if (user.emailChangeOtpExpiresAt.getTime() <= Date.now()) {
+    user.pendingEmail = undefined; user.emailChangeOtpHash = undefined; user.emailChangeOtpExpiresAt = undefined; user.emailChangeOtpAttempts = 0;
+    await user.save();
+    return res.status(400).json({ error: 'That verification code expired. Request another one.' });
+  }
+  if (user.emailChangeOtpAttempts >= MAX_OTP_ATTEMPTS) {
+    user.pendingEmail = undefined; user.emailChangeOtpHash = undefined; user.emailChangeOtpExpiresAt = undefined; user.emailChangeOtpAttempts = 0;
+    await user.save();
+    return res.status(400).json({ error: 'Too many incorrect attempts. Request another code.' });
+  }
+  if (!(await bcrypt.compare(otp, user.emailChangeOtpHash))) {
+    user.emailChangeOtpAttempts += 1;
+    await user.save();
+    return res.status(400).json({ error: 'The verification code is incorrect.' });
+  }
+  if (await User.exists({ email: user.pendingEmail, _id: { $ne: user.id } })) return res.status(409).json({ error: 'An account with this email already exists.' });
+  user.email = user.pendingEmail;
+  user.pendingEmail = undefined; user.emailChangeOtpHash = undefined; user.emailChangeOtpExpiresAt = undefined; user.emailChangeOtpAttempts = 0;
+  await user.save();
+  res.json({ user: publicUser(user) });
+});
+
 router.patch('/me', requireAuth, async (req, res) => {
   const schema = z.object({
     location: z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180), localityName: z.string().trim().max(120).optional() }).optional(),
     radiusPreference: z.number().int().min(1).max(10).optional(),
+    username: z.string().trim().min(3).max(24).regex(/^[a-zA-Z0-9._]+$/, 'Username may contain letters, numbers, dots and underscores.').optional(),
+    avatarUrl: z.union([z.url().max(2048), z.literal('')]).optional(),
   }).refine(value => Object.keys(value).length > 0, 'Provide a location or radius preference.');
   const patch = schema.parse(req.body);
-  const user = await User.findByIdAndUpdate(req.user.id, { $set: patch }, { new: true, runValidators: true });
+  if (patch.username && await usernameExists(patch.username, req.user.id)) return res.status(409).json({ error: 'That username is already taken. Try another one.' });
+  if (patch.avatarUrl) {
+    let pathname = '';
+    try { pathname = new URL(patch.avatarUrl).pathname; } catch { return res.status(400).json({ error: 'Choose a profile photo uploaded from this account.' }); }
+    const id = escapeRegex(String(req.user.id));
+    if (!new RegExp(`(?:/bartershelf/${id}/|/uploads/${id}/)`).test(pathname)) return res.status(400).json({ error: 'Choose a profile photo uploaded from this account.' });
+  }
+  const update = { $set: { ...patch } };
+  if (patch.username) update.$set.usernameKey = usernameKey(patch.username);
+  const previousAvatar = req.user.avatarUrl;
+  const user = await User.findByIdAndUpdate(req.user.id, update, { new: true, runValidators: true });
+  if (patch.avatarUrl !== undefined && previousAvatar && patch.avatarUrl !== previousAvatar) {
+    deleteListingImages([previousAvatar], req.user.id).catch(error => console.warn('Could not remove replaced profile photo:', error.message));
+  }
   res.json({ user: publicUser(user) });
 });
 

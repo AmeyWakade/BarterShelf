@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Button, colors, Field } from '@/components/ui';
 import { fetchAdminDisputes, getSession, moderateDispute } from '@/services/api';
+import { SmartImage } from '@/components/SmartImage';
+import { formatLabel } from '@/utils/formatters';
 
 export default function AdminDisputes() {
   const [disputes, setDisputes] = useState<Record<string, any>[]>([]);
@@ -12,7 +14,8 @@ export default function AdminDisputes() {
   const [busyId, setBusyId] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const isAdmin = getSession()?.user.isAdmin === true;
+  const currentUser = getSession()?.user;
+  const isAdmin = currentUser?.role === 'admin' || currentUser?.isAdmin === true;
   const load = useCallback(async () => {
     try { const result = await fetchAdminDisputes(); setDisputes(result.disputes); setError(''); }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load disputes.'); }
@@ -39,11 +42,11 @@ export default function AdminDisputes() {
         const listing = transaction.listingId ?? {};
         const id = String(item._id);
         return <View key={id} style={{ padding: 15, borderRadius: 17, backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line, marginBottom: 11 }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><Text style={{ color: colors.orange, fontSize: 10, fontWeight: '900' }}>{item.status.replaceAll('_', ' ').toUpperCase()}</Text><Text style={{ color: colors.muted, fontSize: 10 }}>{new Date(item.createdAt).toLocaleDateString()}</Text></View>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><Text style={{ color: colors.orange, fontSize: 10, fontWeight: '900' }}>{formatLabel(item.status).toUpperCase()}</Text><Text style={{ color: colors.muted, fontSize: 10 }}>{new Date(item.createdAt).toLocaleDateString()}</Text></View>
           <Text style={{ color: colors.ink, fontSize: 15, fontWeight: '900', marginTop: 8 }}>{listing.title ?? 'Transaction dispute'}</Text>
           <Text style={{ color: colors.muted, fontSize: 11, marginTop: 5 }}>From {item.complainantId?.username ?? 'Neighbor'} · About {item.accusedId?.username ?? 'Neighbor'} · {transaction.type ?? 'transaction'}</Text>
           <Text style={{ color: colors.ink, fontSize: 13, lineHeight: 19, marginTop: 11 }}>{item.reason}</Text>
-          {item.evidenceImages?.length > 0 && <ScrollView horizontal style={{ marginTop: 11 }} contentContainerStyle={{ gap: 8 }}>{item.evidenceImages.map((uri: string, index: number) => <Image key={`${uri}-${index}`} source={{ uri }} style={{ width: 72, height: 72, borderRadius: 10, backgroundColor: colors.cream }} />)}</ScrollView>}
+          {item.evidenceImages?.length > 0 && <ScrollView horizontal style={{ marginTop: 11 }} contentContainerStyle={{ gap: 8 }}>{item.evidenceImages.map((uri: string, index: number) => <SmartImage key={`${uri}-${index}`} uri={uri} style={{ width: 72, height: 72, borderRadius: 10 }} iconSize={20} />)}</ScrollView>}
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 13 }}>
             {item.status === 'open' && <Button title={busyId === id ? 'Updating…' : 'Mark under review'} variant="secondary" disabled={Boolean(busyId)} onPress={() => void update(id, 'under_review')} />}
             <Pressable disabled={Boolean(busyId)} onPress={() => resolve(item)} style={{ flex: 1, minHeight: 45, alignItems: 'center', justifyContent: 'center', borderRadius: 13, backgroundColor: colors.green, paddingHorizontal: 10 }}><Text style={{ color: colors.white, fontWeight: '900', fontSize: 12 }}>Resolve</Text></Pressable>

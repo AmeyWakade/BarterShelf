@@ -32,7 +32,7 @@ router.post('/bundle-match', requireAuth, async (req, res) => {
   const usersBlockingMe = await User.distinct('_id', { blockedUsers: req.user.id });
   const excludedOwners = [...new Set([...(req.user.blockedUsers ?? []).map(String), ...usersBlockingMe.map(String)])];
   const candidates = await Listing.find({ status: 'active', ownerId: { $nin: excludedOwners }, location: { $near: { $geometry: { type: 'Point', coordinates: [longitude, latitude] }, $maxDistance: radiusKm * 1000 } } })
-    .populate('ownerId', 'username role vendorVerified location')
+    .populate('ownerId', 'username avatarUrl role vendorVerified location')
     .limit(500).lean();
   const byOwner = new Map();
   for (const listing of candidates) {
@@ -54,7 +54,7 @@ router.post('/bundle-match', requireAuth, async (req, res) => {
       if (best) { selected.push({ requestedItem: request, listing: best.listing, score: best.score }); usedListingIds.add(String(best.listing._id)); }
     }
     const coordinates = group.listings[0].location.coordinates;
-    return { seller: { id: group.owner._id, username: group.owner.username, role: group.owner.role, vendorVerified: group.owner.vendorVerified }, overlap: selected.length, requestedCount: input.requestedItems.length, matchPercent: Math.round(selected.length / input.requestedItems.length * 100), distanceKm: haversineKm(latitude, longitude, coordinates[1], coordinates[0]), matchedItems: selected };
+    return { seller: { id: group.owner._id, username: group.owner.username, avatarUrl: group.owner.avatarUrl, role: group.owner.role, vendorVerified: group.owner.vendorVerified }, overlap: selected.length, requestedCount: input.requestedItems.length, matchPercent: Math.round(selected.length / input.requestedItems.length * 100), distanceKm: haversineKm(latitude, longitude, coordinates[1], coordinates[0]), matchedItems: selected };
   }).filter(match => match.overlap > 0).sort((a, b) => b.overlap - a.overlap || b.matchPercent - a.matchPercent || a.distanceKm - b.distanceKm).slice(0, 10);
   res.json({ matches, radiusKm, requestedCount: input.requestedItems.length });
 });

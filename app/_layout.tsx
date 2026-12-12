@@ -1,12 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useColorScheme } from 'react-native';
+import { Appearance, useColorScheme } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Href, router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as Notifications from 'expo-notifications';
 import { Loading } from '@/components/ui';
+import { colors } from '@/components/ui';
 import { getSession, restoreSession } from '@/services/api';
 import { registerDeviceForPushNotifications } from '@/services/notifications';
 import { initializeI18n } from '@/services/i18n';
+import { initializeAds } from '@/services/ads';
+import { configurePurchases } from '@/services/purchases';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({ shouldPlaySound: true, shouldSetBadge: true, shouldShowBanner: true, shouldShowList: true }),
@@ -29,7 +33,12 @@ export default function RootLayout() {
 
   useEffect(() => {
     let mounted = true;
-    Promise.all([restoreSession(), initializeI18n()]).catch(error => console.warn('App startup initialization failed:', error)).finally(() => { if (mounted) setReady(true); });
+    void initializeAds();
+    const restoredSession = restoreSession().then(restored => {
+      if (restored) void configurePurchases(restored.user.id).catch(error => console.warn('Subscription setup skipped:', error));
+      return restored;
+    });
+    Promise.all([restoredSession, initializeI18n(), AsyncStorage.getItem('bartershelf.theme').then(value => { Appearance.setColorScheme(value === 'light' || value === 'dark' ? value : value === 'system' ? 'unspecified' : 'dark'); })]).catch(error => console.warn('App startup initialization failed:', error)).finally(() => { if (mounted) setReady(true); });
     return () => { mounted = false; };
   }, []);
   useEffect(() => {
@@ -52,11 +61,12 @@ export default function RootLayout() {
   if (!ready) return <Loading />;
   return <>
     <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-    <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#f7f8f3' } }}>
+    <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.surfaceBase } }}>
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="auth/index" options={{ headerShown: false, gestureEnabled: false }} />
       <Stack.Screen name="auth/verify-otp" options={{ headerShown: false, gestureEnabled: false }} />
       <Stack.Screen name="auth/forgot-password" options={{ headerShown: false }} />
+      <Stack.Screen name="vendor/subscription" options={{ gestureEnabled: false }} />
       <Stack.Screen name="listing/create" options={{ presentation: 'modal' }} />
       <Stack.Screen name="listing/[id]" />
       <Stack.Screen name="bundle/index" />
@@ -64,6 +74,7 @@ export default function RootLayout() {
       <Stack.Screen name="dashboard/analytics" />
       <Stack.Screen name="chat/[id]" />
       <Stack.Screen name="settings/privacy" />
+      <Stack.Screen name="settings/profile" />
       <Stack.Screen name="settings/language" />
       <Stack.Screen name="settings/delete-account" />
       <Stack.Screen name="admin/reports" options={{ presentation: 'modal' }} />

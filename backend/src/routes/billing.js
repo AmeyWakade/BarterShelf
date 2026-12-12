@@ -1,0 +1,74 @@
+import { timingSafeEqual } from 'node:crypto';
+import { Router } from 'express';
+import { z } from 'zod';
+import { requireAuth } from '../middleware/auth.js';
+import { Listing } from '../models/Listing.js';
+import { User } from '../models/User.js';
+
+const router = Router();
+const vendorEntitlement = 'vendor_access';
+const vendorProductId = process.env.REVENUECAT_VENDOR_PRODUCT_ID || 'vendor_annual';
+const webhookToken = process.env.REVENUECAT_WEBHOOK_AUTH_TOKEN || '';
+const webhookSchema = z.object({
+  event: z.object({
+    id: z.string().min(1).max(160),
+    type: z.string().min(1).max(80),
+    app_user_id: z.string().min(1).max(160),
+    product_id: z.string().max(160).nullable().optional(),
+    store: z.string().max(40).optional(),
+    expiration_at_ms: z.number().nullable().optional(),
+    event_timestamp_ms: z.number().optional(),
+  }),
+});
+
+function authorizedWebhook(value = '') {
+  const received = Buffer.from(value);
+  const expected = Buffer.from(webhookToken);
+  return Boolean(webhookToken && received.length === expected.length && timingSafeEqual(received, expected));
+}
+
+router.get('/status', requireAuth, (req, res) => {
+  const subscription = req.user.vendorSubscription;
+  const active = Boolean(subscription?.active && subscription.expiresAt && subscription.expiresAt.getTime() > Date.now());
+  res.json({ active, expiresAt: active ? subscription.expiresAt : null });
+});
+
+router.post('/revenuecat/webhook', async (req, res) => {
+  if (!authorizedWebhook(req.get('authorization'))) return res.status(401).json({ error: 'Invalid webhook authorization.' });
+  const parsed = webhookSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid subscription event.' });
+
+  const event = parsed.data.event;
+  if (!/^[0-9a-f]{24}$/i.test(event.app_user_id) || event.product_id !== vendorProductId) return res.status(202).json({ received: true, ignored: true });
+
+  const eventAt = new Date(event.event_timestamp_ms ?? Date.now());
+  const expiresAt = typeof event.expiration_at_ms === 'number' ? new Date(event.expiration_at_ms) : null;
+  const active = Boolean(expiresAt && expiresAt.getTime() > Date.now() && event.type !== 'EXPIRATION' && event.type !== 'REFUND');
+  const store = event.store === 'APP_STORE' ? 'app_store'
+    : event.store === 'PLAY_STORE' ? 'play_store'
+      : event.store === 'PROMOTIONAL' ? 'promotional' : 'unknown';
+
+  const user = await User.findOneAndUpdate({
+    _id: event.app_user_id,
+    role: 'vendor',
+    $or: [
+      { 'vendorSubscription.lastEventAt': null },
+      { 'vendorSubscription.lastEventAt': { $lte: eventAt } },
+    ],
+  }, {
+    $set: {
+      'vendorSubscription.active': active,
+      'vendorSubscription.productId': event.product_id,
+      'vendorSubscription.store': store,
+      'vendorSubscription.expiresAt': expiresAt,
+      'vendorSubscription.lastEventAt': eventAt,
+    },
+  }, { new: true, projection: { _id: 1 } });
+
+  if (user && !active) await Listing.updateMany({ ownerId: user._id, status: 'active' }, { $set: { status: 'inactive' } });
+
+  res.status(200).json({ received: true, processed: Boolean(user) });
+});
+
+export { vendorEntitlement, vendorProductId };
+export default router;

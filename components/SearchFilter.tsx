@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View, type TextInputProps } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { colors, Field } from '@/components/ui';
 import { getSession } from '@/services/api';
@@ -8,11 +8,12 @@ import { useTranslation } from 'react-i18next';
 function historyKey() { return `bartershelf.search-history.v1.${getSession()?.user.id ?? 'guest'}`; }
 const MAX_HISTORY = 5;
 
-export function SearchFilter({ value, onChangeText, onSubmit, placeholder = 'Try ‘desk lamp’ or ‘novels’' }: {
+export function SearchFilter({ value, onChangeText, onSubmit, placeholder = 'Try ‘desk lamp’ or ‘novels’', inputStyle }: {
   value: string;
   onChangeText: (value: string) => void;
   onSubmit: (value: string) => void;
   placeholder?: string;
+  inputStyle?: TextInputProps['style'];
 }) {
   const { t } = useTranslation();
   const [focused, setFocused] = useState(false);
@@ -56,7 +57,7 @@ export function SearchFilter({ value, onChangeText, onSubmit, placeholder = 'Try
       placeholder={placeholder}
       returnKeyType="search"
       accessibilityLabel="Search neighborhood listings"
-      style={{ marginBottom: 0 }}
+      style={[{ marginBottom: 0, minHeight: 47, paddingHorizontal: 0, borderWidth: 0, backgroundColor: 'transparent', fontSize: 12 }, inputStyle]}
     />
     {!!storageError && <Text accessibilityRole="alert" style={{ color: colors.alertText, fontSize: 10, marginTop: 4 }}>{storageError}</Text>}
     {focused && history.length > 0 && <View style={{ marginTop: 8, marginBottom: 8, padding: 10, borderRadius: 14, backgroundColor: colors.white, borderColor: colors.line, borderWidth: 1 }}>

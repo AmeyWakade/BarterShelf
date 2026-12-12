@@ -94,8 +94,16 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0.0"
+        manifestPlaceholders = [
+            admobAppId: System.getenv('EXPO_PUBLIC_ADMOB_ANDROID_APP_ID') ?: 'ca-app-pub-3940256099942544~3347511713',
+        ]
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
+        externalNativeBuild {
+            cmake {
+                arguments "-DCMAKE_OBJECT_PATH_MAX=100"
+            }
+        }
     }
     buildTypes {
         debug {
@@ -121,6 +129,11 @@ android {
     }
     androidResources {
         ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
+    }
+    externalNativeBuild {
+        cmake {
+            buildStagingDirectory file("C:/b")
+        }
     }
 }
 
