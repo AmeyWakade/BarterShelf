@@ -9,6 +9,7 @@ const admobIosBannerId = process.env.EXPO_PUBLIC_ADMOB_IOS_BANNER_ID || '';
 const revenueCatAndroidKey = process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_API_KEY || '';
 const revenueCatIosKey = process.env.EXPO_PUBLIC_REVENUECAT_IOS_API_KEY || '';
 const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
+const buildPlatform = process.env.EAS_BUILD_PLATFORM;
 const testAdmobAndroidAppId = 'ca-app-pub-3940256099942544~3347511713';
 const testAdmobIosAppId = 'ca-app-pub-3940256099942544~1458002511';
 const testAdmobAndroidBannerId = 'ca-app-pub-3940256099942544/6300978111';
@@ -24,11 +25,20 @@ if (isProductionBuild) {
   if (!supportEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail)) {
     throw new Error('Production builds require a valid EXPO_PUBLIC_SUPPORT_EMAIL.');
   }
-  if (!admobAndroidAppId || !admobIosAppId || !admobAndroidBannerId || !admobIosBannerId) {
-    throw new Error('Production builds require Android and iOS AdMob app IDs and banner unit IDs.');
+  const requireAndroidConfig = buildPlatform === 'android' || !buildPlatform;
+  const requireIosConfig = buildPlatform === 'ios' || !buildPlatform;
+
+  if (requireAndroidConfig && (!admobAndroidAppId || !admobAndroidBannerId)) {
+    throw new Error('Android production builds require EXPO_PUBLIC_ADMOB_ANDROID_APP_ID and EXPO_PUBLIC_ADMOB_ANDROID_BANNER_ID.');
   }
-  if (!revenueCatAndroidKey || !revenueCatIosKey) {
-    throw new Error('Production builds require EXPO_PUBLIC_REVENUECAT_ANDROID_API_KEY and EXPO_PUBLIC_REVENUECAT_IOS_API_KEY.');
+  if (requireIosConfig && (!admobIosAppId || !admobIosBannerId)) {
+    throw new Error('iOS production builds require EXPO_PUBLIC_ADMOB_IOS_APP_ID and EXPO_PUBLIC_ADMOB_IOS_BANNER_ID.');
+  }
+  if (requireAndroidConfig && !revenueCatAndroidKey) {
+    throw new Error('Android production builds require EXPO_PUBLIC_REVENUECAT_ANDROID_API_KEY.');
+  }
+  if (requireIosConfig && !revenueCatIosKey) {
+    throw new Error('iOS production builds require EXPO_PUBLIC_REVENUECAT_IOS_API_KEY.');
   }
 }
 
@@ -46,10 +56,6 @@ module.exports = {
   ],
   extra: {
     ...app.extra,
-    eas: {
-      ...(app.extra?.eas || {}),
-      projectId: easProjectId || 'c706f926-636c-40e6-b706-ff5d64eef975',
-    },
     apiUrl,
     supportEmail,
     ads: {
@@ -60,7 +66,10 @@ module.exports = {
       androidApiKey: revenueCatAndroidKey,
       iosApiKey: revenueCatIosKey,
     },
-    eas: easProjectId ? { ...(app.extra?.eas || {}), projectId: easProjectId } : app.extra?.eas,
+    eas: {
+      ...(app.extra?.eas || {}),
+      projectId: easProjectId || 'c706f926-636c-40e6-b706-ff5d64eef975',
+    },
     googleIosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || '',
     googleAndroidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID || '',
     googleWebClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || '',

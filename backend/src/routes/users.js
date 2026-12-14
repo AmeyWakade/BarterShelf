@@ -1,21 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import mongoose from 'mongoose';
 import rateLimit from 'express-rate-limit';
 import { User } from '../models/User.js';
-import { Listing } from '../models/Listing.js';
-import { Chat } from '../models/Chat.js';
-import { Message } from '../models/Message.js';
-import { Transaction } from '../models/Transaction.js';
-import { Report } from '../models/Report.js';
-import { Review } from '../models/Review.js';
-import { SavedSearch } from '../models/SavedSearch.js';
-import { ListingView } from '../models/ListingView.js';
-import { Dispute } from '../models/Dispute.js';
 import { DeletionRequest } from '../models/DeletionRequest.js';
 import { requireAuth } from '../middleware/auth.js';
-import { deleteStoredImages } from './uploads.js';
 import { notifyDeletionRequest } from '../services/operationalNotifications.js';
+import { deleteUserAccount } from '../services/deleteUserAccount.js';
 
 const router = Router();
 const objectId = z.string().regex(/^[0-9a-f]{24}$/i);
@@ -26,47 +16,21 @@ async function saveDeletionRequest(email) {
   try {
     await notifyDeletionRequest(request);
   } catch (error) {
-    // Keep the request durable even if SMTP is temporarily unavailable; the
+    // Keep the request durable even if email delivery is temporarily unavailable; the
     // support operator can find it in the DeletionRequest collection.
+    const diagnosticCode = typeof error?.code === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(error.code) ? error.code : undefined;
     console.error('[operations] deletion request notification failed', {
       requestId: String(request._id),
       errorName: error?.name || 'Error',
+      ...(diagnosticCode ? { errorCode: diagnosticCode } : {}),
+      ...(Number.isInteger(error?.responseCode) ? { responseCode: error.responseCode } : {}),
     });
   }
   return request;
 }
 
 router.delete('/account', requireAuth, async (req, res) => {
-  const userId = new mongoose.Types.ObjectId(req.user.id);
-  const listings = await Listing.find({ ownerId: userId }).select('_id images').lean();
-  const listingIds = listings.map(item => item._id);
-  const chats = await Chat.find({ participants: userId }).select('_id').lean();
-  const chatIds = chats.map(chat => chat._id);
-  const messages = await Message.find({ $or: [{ senderId: userId }, { chatId: { $in: chatIds } }] }).select('_id').lean();
-  const messageIds = messages.map(message => message._id);
-
-  // Remove remote media before deleting records, so transient storage errors
-  // leave the account intact and the user can retry deletion.
-  await deleteStoredImages(listings.flatMap(item => item.images ?? []), req.user.id);
-
-  const session = await mongoose.startSession();
-  try {
-    await session.withTransaction(async () => {
-      await Listing.deleteMany({ ownerId: userId }, { session });
-      await Message.deleteMany({ $or: [{ senderId: userId }, { chatId: { $in: chatIds } }] }, { session });
-      await Chat.deleteMany({ participants: userId }, { session });
-      await Transaction.deleteMany({ $or: [{ buyerId: userId }, { sellerId: userId }, { listingId: { $in: listingIds } }] }, { session });
-      await Report.deleteMany({ reporterId: userId }, { session });
-      await Review.deleteMany({ $or: [{ reviewerId: userId }, { sellerId: userId }] }, { session });
-      await SavedSearch.deleteMany({ userId }, { session });
-      await ListingView.deleteMany({ $or: [{ viewerId: userId }, { sellerId: userId }] }, { session });
-      await Dispute.deleteMany({ $or: [{ complainantId: userId }, { accusedId: userId }] }, { session });
-      await Report.deleteMany({ targetId: { $in: listingIds }, targetType: 'listing' }, { session });
-      await Report.deleteMany({ targetId: { $in: messageIds }, targetType: 'chat_message' }, { session });
-      await User.updateMany({ blockedUsers: userId }, { $pull: { blockedUsers: userId } }, { session });
-      await User.deleteOne({ _id: userId }, { session });
-    });
-  } finally { await session.endSession(); }
+  await deleteUserAccount(req.user.id);
   res.json({ message: 'Your account and associated BarterShelf data have been deleted.' });
 });
 

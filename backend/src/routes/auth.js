@@ -2,12 +2,12 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
-import nodemailer from 'nodemailer';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
 import { User } from '../models/User.js';
 import { requireAuth } from '../middleware/auth.js';
 import { deleteListingImages } from './uploads.js';
+import { sendTransactionalEmail } from '../services/email.js';
 
 const router = Router();
 const registerSchema = z.object({
@@ -59,17 +59,14 @@ async function issueSession(user) {
   return { token, accessToken: token, refreshToken, user: publicUser(user) };
 }
 async function sendOtp(email, code, purpose) {
-  const host = process.env.SMTP_HOST;
-  const port = Number(process.env.SMTP_PORT ?? 587);
-  if (!host || !process.env.SMTP_USER || !process.env.SMTP_PASS || !process.env.MAIL_FROM) {
+  if (!process.env.BREVO_API_KEY || !process.env.BREVO_SENDER_EMAIL) {
     if (process.env.NODE_ENV === 'production') throw new Error('Email delivery is not configured.');
     console.info(`[BarterShelf ${purpose} OTP] ${email}: ${code}`);
     return;
   }
-  const transporter = nodemailer.createTransport({ host, port, secure: port === 465, auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } });
   const subject = purpose === 'verify_email' ? 'Verify your BarterShelf email' : purpose === 'change_email' ? 'Verify your new BarterShelf email' : 'Reset your BarterShelf password';
   try {
-    await transporter.sendMail({ from: process.env.MAIL_FROM, to: email, subject, text: `Your BarterShelf code is ${code}. It expires in 10 minutes. If you did not request this, ignore this message.` });
+    await sendTransactionalEmail({ to: email, subject, text: `Your BarterShelf code is ${code}. It expires in 10 minutes. If you did not request this, ignore this message.` });
   } catch (error) {
     if (process.env.NODE_ENV !== 'production') {
       console.warn('Email delivery failed; using development OTP fallback.');

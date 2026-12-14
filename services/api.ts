@@ -126,6 +126,15 @@ export async function fetchAdminReports(status: AdminReportStatus = 'pending') {
 export async function moderateReport(id: string, action: AdminReportAction) {
   return request<{ reportId: string; status: 'reviewed' | 'dismissed'; action: AdminReportAction; bannedUserId: string | null; deactivatedListingCount: number }>(`/admin/reports/${encodeURIComponent(id)}/resolve`, { method: 'PATCH', body: JSON.stringify({ action }) });
 }
+export type AdminDeletionRequestStatus = 'pending' | 'verified' | 'processing' | 'completed' | 'rejected' | 'all';
+export interface AdminDeletionRequest { id: string; email: string; status: Exclude<AdminDeletionRequestStatus, 'all'>; createdAt: string; verifiedAt: string | null; resolvedAt: string | null }
+export type AdminDeletionAction = 'verify' | 'reject' | 'complete';
+export async function fetchAdminDeletionRequests(status: AdminDeletionRequestStatus = 'pending') {
+  return request<{ requests: AdminDeletionRequest[] }>(`/admin/deletion-requests?status=${status}`);
+}
+export async function resolveAdminDeletionRequest(id: string, action: AdminDeletionAction) {
+  return request<{ requestId: string; status: Exclude<AdminDeletionRequestStatus, 'all'> }>(`/admin/deletion-requests/${encodeURIComponent(id)}/resolve`, { method: 'PATCH', body: JSON.stringify({ action }) });
+}
 export async function submitReview(transactionId: string, rating: number, comment: string) {
   return request<{ review: { id: string; rating: number; comment: string; createdAt: string } }>('/reviews', { method: 'POST', body: JSON.stringify({ transactionId, rating, comment }) });
 }

@@ -14,18 +14,19 @@ This runbook covers account deletion requests, database recovery, and service/su
 
 - In-app deletion requires the user to be signed in and deletes the account and associated BarterShelf records. Listing photos are removed from image storage before the database transaction, so a media-storage failure leaves the account intact for retry.
 - The public `/delete-account` form stores a `DeletionRequest` record with status `pending` and emails the supplied address to the support mailbox. The public response does not reveal whether an account exists.
-- Email notification failure does not discard the database request. The backend logs the request ID and the notification error name; find pending requests in the MongoDB `deletionrequests` collection.
+- Email notification failure does not discard the database request. The backend logs the request ID, error name, and safe provider status/code; find pending requests in the MongoDB `deletionrequests` collection.
 - A web request is not itself authorization to delete an account. Verify ownership before taking action. Never delete a user based only on an email address typed into the public form.
 
 ### Daily handling
 
 1. Check the support mailbox for deletion requests and support messages.
 2. For each deletion request, verify that the requester controls the account email using a reply to that mailbox or another approved verification method. Do not ask for passwords or one-time codes.
-3. If the requester can sign in, direct them to **Profile → Delete account** to complete deletion themselves. If they cannot sign in, help them recover access or escalate to the primary operator; the public request form does not currently provide an operator-facing deletion action.
-4. Record the outcome in the `DeletionRequest` record (`verified`, `completed`, or `rejected`) only when the corresponding action has actually happened. Keep the minimum evidence needed to prevent duplicate work, and follow the published retention policy.
-5. Reply to the requester from the support mailbox when the request is completed or cannot be completed, including the reason and next step.
+3. If the requester can sign in, direct them to **Profile → Delete account** to complete deletion themselves. Explain that deleting their BarterShelf account does not cancel Google Play billing; they must cancel the vendor subscription separately in Play Store → Payments & subscriptions → Subscriptions.
+4. If they cannot sign in, verify control of the account email, then use **Profile → Account deletion requests** as an administrator: mark the request verified, then choose **Delete account**. Reject only invalid or unverified requests. The action removes the account and associated records and marks the request completed.
+5. Record only the minimum verification evidence needed to prevent duplicate work, and follow the published retention policy. The deletion-request email remains in the admin queue after resolution until a retention period is configured.
+6. Reply to the requester from the support mailbox when the request is completed or cannot be completed, including the reason and next step.
 
-**Launch gap:** the request is stored and notification is emailed, but there is no admin queue or secure admin action to complete deletion for someone who cannot sign in. Until that workflow is added, the operator must not claim that submitting the web form automatically deletes an account. Prioritize an authenticated identity-verification and processing path before relying on web-only requests at scale.
+**Outstanding launch gap:** the request queue has an authenticated admin verification and processing path, but the database currently retains the submitted email after resolution. Choose and implement a documented retention period before launch. The public form requests deletion; it does not delete an account automatically.
 
 ## MongoDB backups and recovery
 
@@ -41,6 +42,11 @@ This runbook covers account deletion requests, database recovery, and service/su
 2. In Render **Integrations → Notifications**, choose email notifications for at least failed deploys and unhealthy service events. Send them to the primary operator and add the backup operator when assigned. See [Render notifications](https://render.com/docs/notifications) and [health checks](https://render.com/docs/health-checks).
 3. During launch week, check the Render service's **Logs** and **Metrics** daily; after that, set a recurring weekly review. Look for database connection failures, repeated 5xx responses, restarts, and `[operations] deletion request notification failed` messages. See [Render logs](https://render.com/docs/logging).
 4. If `/ready` fails, check Render logs and Atlas network access/cluster state first. Restore service, then verify `/ready` returns `200` and `database: connected`.
+
+## Transactional email monitoring
+
+1. Render uses Brevo's HTTPS API for email because Render Free blocks standard SMTP ports. Keep `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, and `BREVO_SENDER_NAME` in Render environment variables only; keep `SUPPORT_EMAIL` set to the staffed support inbox.
+2. Confirm OTP and deletion-request messages appear in the Brevo transactional email activity. If delivery fails, check the safe `errorCode` and `responseCode` in Render logs and the matching Brevo event. Never log or share API keys or one-time codes.
 
 ## RevenueCat webhook monitoring
 

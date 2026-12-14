@@ -78,6 +78,7 @@ export default function RootLayout() {
       <Stack.Screen name="settings/language" />
       <Stack.Screen name="settings/delete-account" />
       <Stack.Screen name="admin/reports" options={{ presentation: 'modal' }} />
+      <Stack.Screen name="admin/deletion-requests" options={{ presentation: 'modal' }} />
       <Stack.Screen name="admin/disputes" options={{ presentation: 'modal' }} />
       <Stack.Screen name="search/saved" />
       <Stack.Screen name="dispute/create" />

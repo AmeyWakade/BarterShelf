@@ -19,8 +19,12 @@
     }
   },
   "submit": {
+    "internal": {
+      "android": {
+        "track": "internal"
+      }
+    },
     "production": {
-      "ios": {},
       "android": {
         "track": "production"
       }
