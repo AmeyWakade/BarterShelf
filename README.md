@@ -92,7 +92,7 @@ To grant moderation access, first create a trusted account normally, then set th
 
 Universal links require ownership/configuration of `bartershelf.app`: host Apple’s `apple-app-site-association` file and Android’s `/.well-known/assetlinks.json` with your real Apple Team ID, production bundle ID, and Android signing-certificate SHA-256 fingerprint. The Expo scheme works independently. Build a new native app binary after changing associated-domain or intent-filter settings.
 
-The source includes input validation, hashed passwords, signed bearer sessions, request rate limiting, security headers, bounded upload sizes, geospatial indexes, and error responses. A real launch still needs production hosting and secrets, verified MongoDB/Cloudinary configuration, backup/monitoring, privacy and retention policies, and device testing. Configure `TRUST_PROXY_HOPS` to match the number of trusted reverse proxies in front of the API so IP-based rate limits use the actual client address.
+The source includes input validation, hashed passwords, signed bearer sessions, request rate limiting, security headers, bounded upload sizes, geospatial indexes, and error responses. A real launch still needs production hosting and secrets, verified MongoDB/Cloudinary configuration, backup/monitoring, privacy and retention policies, and device testing. Configure `TRUST_PROXY_HOPS` to match the number of trusted reverse proxies in front of the API so IP-based rate limits use the actual client address. Use [OPERATIONS.md](OPERATIONS.md) for deletion-request handling, backup recovery drills, and Render/RevenueCat monitoring. The Render health check should use `/ready`, which requires a connected database.
 
 ### Production release configuration
 

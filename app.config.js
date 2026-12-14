@@ -1,6 +1,6 @@
 const app = require('./app.json').expo;
 const apiUrl = process.env.EXPO_PUBLIC_API_URL || '';
-const easProjectId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID || app.extra?.eas?.projectId;
+const easProjectId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID || app.extra?.eas?.projectId || 'c706f926-636c-40e6-b706-ff5d64eef975';
 const supportEmail = process.env.EXPO_PUBLIC_SUPPORT_EMAIL || '';
 const admobAndroidAppId = process.env.EXPO_PUBLIC_ADMOB_ANDROID_APP_ID || '';
 const admobIosAppId = process.env.EXPO_PUBLIC_ADMOB_IOS_APP_ID || '';
@@ -46,6 +46,10 @@ module.exports = {
   ],
   extra: {
     ...app.extra,
+    eas: {
+      ...(app.extra?.eas || {}),
+      projectId: easProjectId || 'c706f926-636c-40e6-b706-ff5d64eef975',
+    },
     apiUrl,
     supportEmail,
     ads: {

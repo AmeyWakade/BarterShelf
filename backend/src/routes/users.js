@@ -15,10 +15,26 @@ import { Dispute } from '../models/Dispute.js';
 import { DeletionRequest } from '../models/DeletionRequest.js';
 import { requireAuth } from '../middleware/auth.js';
 import { deleteStoredImages } from './uploads.js';
+import { notifyDeletionRequest } from '../services/operationalNotifications.js';
 
 const router = Router();
 const objectId = z.string().regex(/^[0-9a-f]{24}$/i);
 const deletionRequestLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false });
+
+async function saveDeletionRequest(email) {
+  const request = await DeletionRequest.create({ email: email.toLowerCase() });
+  try {
+    await notifyDeletionRequest(request);
+  } catch (error) {
+    // Keep the request durable even if SMTP is temporarily unavailable; the
+    // support operator can find it in the DeletionRequest collection.
+    console.error('[operations] deletion request notification failed', {
+      requestId: String(request._id),
+      errorName: error?.name || 'Error',
+    });
+  }
+  return request;
+}
 
 router.delete('/account', requireAuth, async (req, res) => {
   const userId = new mongoose.Types.ObjectId(req.user.id);
@@ -101,14 +117,14 @@ router.delete('/push-token', requireAuth, async (req, res) => {
 // deletes an account based on an unauthenticated email address alone.
 router.post('/deletion-requests', deletionRequestLimiter, async (req, res) => {
   const { email } = z.object({ email: z.email().max(254) }).parse(req.body);
-  await DeletionRequest.create({ email: email.toLowerCase() });
+  await saveDeletionRequest(email);
   res.status(202).json({ message: 'If an account matches, your deletion request has been received for identity verification.' });
 });
 
 router.post('/deletion-requests/web', deletionRequestLimiter, async (req, res) => {
   const parsed = z.object({ email: z.email().max(254) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).type('html').send('<!doctype html><meta name="viewport" content="width=device-width"><h1>Invalid email</h1><p>Enter a valid account email and try again.</p><a href="/delete-account">Back</a>');
-  await DeletionRequest.create({ email: parsed.data.email.toLowerCase() });
+  await saveDeletionRequest(parsed.data.email);
   res.status(202).type('html').send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Request received</title><main style="font:16px/1.6 system-ui;max-width:600px;margin:40px auto;padding:20px"><h1>Request received</h1><p>If an account matches, your request is queued for identity verification. Submitting this form does not immediately delete an account.</p><a href="/privacy-policy">Privacy policy</a></main>');
 });
 

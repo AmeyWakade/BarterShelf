@@ -34,7 +34,10 @@ router.get('/status', requireAuth, (req, res) => {
 });
 
 router.post('/revenuecat/webhook', async (req, res) => {
-  if (!authorizedWebhook(req.get('authorization'))) return res.status(401).json({ error: 'Invalid webhook authorization.' });
+  if (!authorizedWebhook(req.get('authorization'))) {
+    console.warn('[billing] rejected RevenueCat webhook: invalid authorization');
+    return res.status(401).json({ error: 'Invalid webhook authorization.' });
+  }
   const parsed = webhookSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid subscription event.' });
 
@@ -67,7 +70,9 @@ router.post('/revenuecat/webhook', async (req, res) => {
 
   if (user && !active) await Listing.updateMany({ ownerId: user._id, status: 'active' }, { $set: { status: 'inactive' } });
 
-  res.status(200).json({ received: true, processed: Boolean(user) });
+  const processed = Boolean(user);
+  console.info('[billing] RevenueCat webhook handled', { type: event.type, store, processed });
+  res.status(200).json({ received: true, processed });
 });
 
 export { vendorEntitlement, vendorProductId };
