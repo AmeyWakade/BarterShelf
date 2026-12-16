@@ -4,6 +4,8 @@ import type Purchases from 'react-native-purchases';
 import type { CustomerInfo, PurchasesPackage } from 'react-native-purchases';
 
 export const VENDOR_ENTITLEMENT_ID = 'vendor_access';
+const VENDOR_PRODUCT_ID = 'vendor_annual';
+const VENDOR_BASE_PLAN_ID = 'annual';
 let configuredUserId: string | null = null;
 type PurchasesSdk = typeof Purchases;
 let purchasesSdk: PurchasesSdk | null | undefined;
@@ -43,7 +45,15 @@ export async function getAnnualVendorPackage(): Promise<PurchasesPackage | null>
   if (!Purchases) return null;
   const offerings = await Purchases.getOfferings();
   const current = offerings.current;
-  return current?.availablePackages.find(item => item.product.identifier === 'vendor_annual') ?? null;
+  // RevenueCat identifies Google Play subscription base plans as
+  // `<subscription-id>:<base-plan-id>` (for example `vendor_annual:annual`).
+  // Keep the bare product ID as a fallback for stores/SDK versions that omit
+  // the base-plan suffix.
+  return current?.availablePackages.find(({ product }) => {
+    const productId = product.identifier;
+    return productId === VENDOR_PRODUCT_ID
+      || productId === `${VENDOR_PRODUCT_ID}:${VENDOR_BASE_PLAN_ID}`;
+  }) ?? null;
 }
 
 export async function purchaseVendorPackage(vendorPackage: PurchasesPackage): Promise<CustomerInfo> {

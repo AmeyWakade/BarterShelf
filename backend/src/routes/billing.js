@@ -27,6 +27,14 @@ function authorizedWebhook(value = '') {
   return Boolean(webhookToken && received.length === expected.length && timingSafeEqual(received, expected));
 }
 
+function isVendorProduct(productId) {
+  if (!productId) return false;
+  // RevenueCat's Google Play product identifier includes the base plan ID,
+  // for example `vendor_annual:annual`. Keep supporting the bare ID for
+  // existing subscriptions and non-Play stores.
+  return productId === vendorProductId || productId.startsWith(`${vendorProductId}:`);
+}
+
 router.get('/status', requireAuth, (req, res) => {
   const subscription = req.user.vendorSubscription;
   const active = Boolean(subscription?.active && subscription.expiresAt && subscription.expiresAt.getTime() > Date.now());
@@ -42,7 +50,7 @@ router.post('/revenuecat/webhook', async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: 'Invalid subscription event.' });
 
   const event = parsed.data.event;
-  if (!/^[0-9a-f]{24}$/i.test(event.app_user_id) || event.product_id !== vendorProductId) return res.status(202).json({ received: true, ignored: true });
+  if (!/^[0-9a-f]{24}$/i.test(event.app_user_id) || !isVendorProduct(event.product_id)) return res.status(202).json({ received: true, ignored: true });
 
   const eventAt = new Date(event.event_timestamp_ms ?? Date.now());
   const expiresAt = typeof event.expiration_at_ms === 'number' ? new Date(event.expiration_at_ms) : null;
