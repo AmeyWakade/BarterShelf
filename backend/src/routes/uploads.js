@@ -10,14 +10,29 @@ const router = Router();
 export const localUploadsDirectory = fileURLToPath(new URL('../../uploads/', import.meta.url));
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 8 * 1024 * 1024, files: 4 },
-  fileFilter: (_req, file, done) => file.mimetype.startsWith('image/') ? done(null, true) : done(new Error('Only image files are accepted.')),
+  limits: { fileSize: 12 * 1024 * 1024, files: 4 },
+  fileFilter: (_req, file, done) => {
+    const mime = String(file.mimetype || '').split(';')[0].trim().toLowerCase();
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const imageExt = /\.(avif|bmp|gif|heic|heif|jpe?g|png|webp)$/i.test(ext);
+    return mime.startsWith('image/') || (mime === 'application/octet-stream' && imageExt)
+      ? done(null, true)
+      : done(new Error('Only image files are accepted.'));
+  },
 });
 let cloudinaryClient;
 
 function cloudinaryCredentials() {
-  const raw = process.env.CLOUDINARY_URL?.trim();
-  if (!raw || raw.includes('<your_api_key>') || raw.includes('YOUR_API_KEY')) return process.env.NODE_ENV === 'development' ? { local: true } : null;
+  const raw = process.env.CLOUDINARY_URL?.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+  if (!raw || raw.includes('<your_api_key>') || raw.includes('YOUR_API_KEY')) {
+    const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+    const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
+    const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
+    if (cloudName && apiKey && apiSecret) {
+      return { api_key: apiKey, api_secret: apiSecret, cloud_name: cloudName };
+    }
+    return process.env.NODE_ENV === 'development' ? { local: true } : null;
+  }
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== 'cloudinary:' || !parsed.username || !parsed.password || !parsed.hostname) {
@@ -56,7 +71,7 @@ export async function deleteStoredImages(urls, ownerId) {
     const localPrefix = `/uploads/${ownerId}/`;
     if (url.pathname.startsWith(localPrefix)) {
       const filename = url.pathname.slice(localPrefix.length);
-      if (/^[0-9a-f-]{36}\.(avif|gif|heic|heif|jpe?g|png|webp)$/i.test(filename)) localFiles.push(path.join(localUploadsDirectory, ownerId, filename));
+      if (/^[0-9a-f-]{36}\.(avif|bmp|gif|heic|heif|jpe?g|png|webp)$/i.test(filename)) localFiles.push(path.join(localUploadsDirectory, ownerId, filename));
       continue;
     }
     const marker = '/image/upload/';
@@ -99,7 +114,7 @@ export async function deleteListingImages(urls, ownerId) {
     const localPrefix = `/uploads/${ownerId}/`;
     if (url.pathname.startsWith(localPrefix)) {
       const filename = url.pathname.slice(localPrefix.length);
-      if (/^[0-9a-f-]{36}\.(avif|gif|heic|heif|jpe?g|png|webp)$/i.test(filename)) localFiles.push(path.join(localUploadsDirectory, ownerId, filename));
+      if (/^[0-9a-f-]{36}\.(avif|bmp|gif|heic|heif|jpe?g|png|webp)$/i.test(filename)) localFiles.push(path.join(localUploadsDirectory, ownerId, filename));
       continue;
     }
     const marker = '/image/upload/';
@@ -126,15 +141,43 @@ async function uploadImage(buffer, userId, credentials, file, req) {
   if (credentials.local) return uploadLocally(file, req, userId);
   const cloudinary = await getCloudinaryClient(credentials);
   return new Promise((resolve, reject) => {
-    const stream = cloudinary.uploader.upload_stream({ folder: `bartershelf/${userId}`, resource_type: 'image', transformation: [{ width: 1600, height: 1600, crop: 'limit', quality: 'auto', fetch_format: 'auto' }] }, (error, result) => error ? reject(error) : resolve(result.secure_url));
+    const stream = cloudinary.uploader.upload_stream(
+      {
+        folder: `bartershelf/${userId}`,
+        resource_type: 'image',
+        transformation: [{ width: 1600, height: 1600, crop: 'limit', quality: 'auto' }],
+      },
+      (error, result) => {
+        if (error) return reject(error);
+        if (!result?.secure_url) return reject(new Error('Image storage returned no URL.'));
+        resolve(result.secure_url);
+      },
+    );
+    stream.on('error', reject);
     stream.end(buffer);
   });
 }
 
 async function uploadLocally(file, req, userId) {
-  const extensions = { 'image/avif': 'avif', 'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heif', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
-  const extension = extensions[file.mimetype];
-  if (!extension) throw new Error('Local photo uploads support JPEG, PNG, GIF, WebP, HEIC, and AVIF images.');
+  const extensions = {
+    'image/avif': 'avif',
+    'image/bmp': 'bmp',
+    'image/x-ms-bmp': 'bmp',
+    'image/gif': 'gif',
+    'image/heic': 'heic',
+    'image/heif': 'heif',
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/pjpeg': 'jpg',
+    'image/png': 'png',
+    'image/x-png': 'png',
+    'image/webp': 'webp',
+  };
+  const mime = String(file.mimetype || '').split(';')[0].trim().toLowerCase();
+  const rawExt = path.extname(file.originalname || '').replace('.', '').toLowerCase();
+  const safeExts = { jpeg: 'jpg', jpg: 'jpg', png: 'png', webp: 'webp', gif: 'gif', heic: 'heic', heif: 'heif', avif: 'avif', bmp: 'bmp' };
+  const extension = extensions[mime] ?? safeExts[rawExt] ?? (mime.startsWith('image/') ? 'jpg' : '');
+  if (!extension) throw new Error('Local photo uploads support JPEG, PNG, GIF, WebP, HEIC, BMP, and AVIF images.');
 
   const filename = `${randomUUID()}.${extension}`;
   const userDirectory = path.join(localUploadsDirectory, userId);
@@ -152,7 +195,26 @@ router.post('/images', requireAuth, (req, res, next) => {
       if (!req.files?.length) return res.status(400).json({ error: 'Select at least one image.' });
       const images = await Promise.all(req.files.map(file => uploadImage(file.buffer, req.user.id, credentials, file, req)));
       res.status(201).json({ images });
-    } catch (uploadError) { next(uploadError); }
+    } catch (uploadError) {
+      const httpCode = Number(uploadError?.http_code ?? uploadError?.error?.http_code);
+      const errorMessage = uploadError?.message ?? uploadError?.error?.message;
+      console.error('[uploads] Image upload failed:', {
+        name: uploadError?.name,
+        code: uploadError?.code,
+        httpCode: Number.isFinite(httpCode) ? httpCode : undefined,
+        message: errorMessage,
+      });
+      if (httpCode === 401 || httpCode === 403) {
+        return res.status(503).json({ error: 'Image hosting authentication failed. Check CLOUDINARY_URL on the server.' });
+      }
+      if (httpCode === 499 || uploadError?.code === 'ETIMEDOUT' || uploadError?.code === 'ENOTFOUND' || uploadError?.code === 'ECONNREFUSED') {
+        return res.status(503).json({ error: 'Image hosting service could not be reached. Please try again.' });
+      }
+      if (httpCode >= 400 && httpCode < 500 && typeof errorMessage === 'string') {
+        return res.status(400).json({ error: errorMessage });
+      }
+      next(uploadError);
+    }
   });
 });
 

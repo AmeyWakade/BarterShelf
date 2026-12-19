@@ -13,6 +13,7 @@ const listingSchema = new mongoose.Schema({
   conditionType: { type: String, enum: ['first_hand', 'second_hand'], required: true },
   transactionTypes: { type: [{ type: String, enum: ['buy', 'sell', 'swap', 'rent'] }], required: true, validate: { validator: v => v.length > 0, message: 'Select at least one transaction type.' } },
   price: { type: Number, min: 0, default: 0 },
+  stockQuantity: { type: Number, min: 1, max: 100000, default: 1 },
   rentalDetails: { type: rentalSchema, default: undefined },
   images: { type: [{ type: String, maxlength: 2048 }], default: [], validate: { validator: v => v.length <= 4, message: 'A listing can have at most four images.' } },
   location: {

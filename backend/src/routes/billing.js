@@ -61,18 +61,23 @@ router.post('/revenuecat/webhook', async (req, res) => {
 
   const user = await User.findOneAndUpdate({
     _id: event.app_user_id,
-    role: 'vendor',
     $or: [
       { 'vendorSubscription.lastEventAt': null },
       { 'vendorSubscription.lastEventAt': { $lte: eventAt } },
     ],
   }, {
     $set: {
+      role: 'vendor',
+      accountTier: 'vendor',
       'vendorSubscription.active': active,
       'vendorSubscription.productId': event.product_id,
       'vendorSubscription.store': store,
       'vendorSubscription.expiresAt': expiresAt,
       'vendorSubscription.lastEventAt': eventAt,
+      'subscription.plan': 'vendor_yearly',
+      'subscription.priceINR': 150,
+      'subscription.expiresAt': expiresAt,
+      'subscription.status': active ? 'active' : 'expired',
     },
   }, { new: true, projection: { _id: 1 } });
 

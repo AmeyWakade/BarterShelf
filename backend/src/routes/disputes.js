@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireAuth } from '../middleware/auth.js';
 import { Dispute } from '../models/Dispute.js';
 import { Transaction } from '../models/Transaction.js';
+import { notifyUser } from '../services/notifications.js';
 
 const router = Router();
 const idSchema = z.string().regex(/^[0-9a-f]{24}$/i);
@@ -32,6 +33,11 @@ router.post('/', requireAuth, async (req, res) => {
   const accusedId = String(transaction.buyerId) === String(req.user.id) ? transaction.sellerId : transaction.buyerId;
   try {
     const dispute = await Dispute.create({ ...input, complainantId: req.user.id, accusedId });
+    notifyUser(accusedId, {
+      title: 'Transaction issue reported',
+      body: 'The other participant opened a transaction review request.',
+      data: { kind: 'dispute', transactionId: String(transaction._id) },
+    });
     res.status(201).json({ dispute });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ error: 'You have already opened a dispute for this transaction.' });

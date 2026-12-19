@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { resolve4, resolve6, resolveMx } from 'node:dns/promises';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
@@ -27,6 +28,13 @@ const APPLE_JWKS = createRemoteJWKSet(new URL('https://appleid.apple.com/auth/ke
 function hash(value) { return createHash('sha256').update(value).digest('hex'); }
 function usernameKey(value) { return value.trim().toLocaleLowerCase('en-US'); }
 function escapeRegex(value) { return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+async function hasMailDomain(email) {
+  const domain = email.split('@').at(-1);
+  try { const mx = await resolveMx(domain); if (mx.length) return true; }
+  catch (error) { if (!['ENODATA', 'ENOTFOUND', 'ENONAME', 'EAI_NONAME'].includes(error.code)) throw error; }
+  const addressResults = await Promise.allSettled([resolve4(domain), resolve6(domain)]);
+  return addressResults.some(result => result.status === 'fulfilled' && result.value.length > 0);
+}
 async function usernameExists(value, excludeId) {
   const key = usernameKey(value);
   const filter = { $or: [{ usernameKey: key }, { username: { $regex: `^${escapeRegex(value.trim())}$`, $options: 'i' } }] };
@@ -49,7 +57,10 @@ function accessToken(user) {
 }
 function publicUser(user) {
   const vendorSubscriptionActive = Boolean(user.vendorSubscription?.active && user.vendorSubscription.expiresAt && new Date(user.vendorSubscription.expiresAt).getTime() > Date.now());
-  return { id: user.id, username: user.username, email: user.email, avatarUrl: user.avatarUrl || '', role: user.role, isVerified: Boolean(user.isVerified), isAdmin: Boolean(user.isAdmin), isBanned: Boolean(user.isBanned), averageRating: user.averageRating ?? 0, reviewCount: user.reviewCount ?? 0, vendorVerified: user.vendorVerified, vendorSubscriptionActive, vendorSubscriptionExpiresAt: user.vendorSubscription?.expiresAt ?? undefined, location: user.location, radiusPreference: user.radiusPreference };
+  const isVendor = user.role === 'vendor' || user.accountTier === 'vendor';
+  const expiresAt = user.vendorSubscription?.expiresAt ?? user.subscription?.expiresAt ?? null;
+  const subscriptionStatus = vendorSubscriptionActive ? 'active' : isVendor && expiresAt ? 'expired' : 'none';
+  return { id: user.id, username: user.username, usernameChangedAt: user.usernameChangedAt ?? null, email: user.email, avatarUrl: user.avatarUrl || '', role: user.role, accountTier: isVendor ? 'vendor' : 'individual', vendorProfile: user.vendorProfile, subscription: { plan: isVendor ? 'vendor_yearly' : 'free', priceINR: user.subscription?.priceINR ?? 150, expiresAt, status: subscriptionStatus }, isVerified: Boolean(user.isVerified), isAdmin: Boolean(user.isAdmin), isBanned: Boolean(user.isBanned), averageRating: user.averageRating ?? 0, reviewCount: user.reviewCount ?? 0, vendorVerified: user.vendorVerified, vendorSubscriptionActive, vendorSubscriptionExpiresAt: expiresAt ?? undefined, location: user.location, savedAddresses: user.savedAddresses ?? [], activeAddressLabel: user.activeAddressLabel ?? 'gps', radiusPreference: user.radiusPreference };
 }
 async function issueSession(user) {
   const token = accessToken(user);
@@ -111,11 +122,13 @@ async function validateOtp(user, code, purpose) {
 router.post('/register', async (req, res) => {
   const data = registerSchema.parse(req.body);
   const email = data.email.toLowerCase();
+  try { if (!(await hasMailDomain(email))) return res.status(400).json({ error: 'That email domain cannot receive mail. Check the address and try again.' }); }
+  catch { return res.status(503).json({ error: 'Email domain verification is temporarily unavailable. Please try again shortly.' }); }
   if (await User.exists({ email })) return res.status(409).json({ error: 'An account with this email already exists. Sign in or reset your password.' });
   if (await usernameExists(data.username)) return res.status(409).json({ error: 'That username is already taken. Choose another one.' });
   const passwordHash = await bcrypt.hash(data.password, 12);
   const code = generateOtp();
-  const user = await User.create({ ...data, usernameKey: usernameKey(data.username), email, passwordHash, isVerified: false, authProviders: ['password'] });
+  const user = await User.create({ ...data, accountTier: data.role === 'vendor' ? 'vendor' : 'individual', usernameKey: usernameKey(data.username), email, passwordHash, isVerified: false, authProviders: ['password'] });
   setOtp(user, code, 'verify_email');
   await user.save();
   try { await sendOtp(email, code, 'verify_email'); }
@@ -196,7 +209,9 @@ router.post('/oauth/:provider', async (req, res) => {
   const provider = req.params.provider;
   if (!['google', 'apple'].includes(provider)) return res.status(404).json({ error: 'Unsupported sign-in provider.' });
   const { idToken, role } = z.object({ idToken: z.string().min(20).max(8192), role: z.enum(['buyer', 'individual_seller', 'vendor']).default('buyer') }).parse(req.body);
-  const audience = provider === 'google' ? (process.env.GOOGLE_OAUTH_CLIENT_IDS ?? '').split(',').map(value => value.trim()).filter(Boolean) : [process.env.APPLE_CLIENT_ID ?? 'com.anonymous.bartershelf'].filter(Boolean);
+  const audience = provider === 'google'
+    ? (process.env.GOOGLE_OAUTH_CLIENT_IDS ?? '').split(',').map(value => value.trim().replace(/^(['"])(.*)\1$/, '$2').trim()).filter(Boolean)
+    : [process.env.APPLE_CLIENT_ID ?? 'com.ameywakade.bartershelf'].map(value => value.trim()).filter(Boolean);
   if (!audience.length) return res.status(503).json({ error: `${provider} sign-in is not configured on the server.` });
   try {
     const jwks = provider === 'google' ? GOOGLE_JWKS : APPLE_JWKS;
@@ -208,7 +223,7 @@ router.post('/oauth/:provider', async (req, res) => {
     if (!user) {
       const providerName = typeof payload.name === 'string' ? payload.name : (typeof payload.given_name === 'string' ? payload.given_name : email.split('@')[0]);
       const candidate = await uniqueProviderUsername(providerName);
-      user = await User.create({ email, ...candidate, role, isVerified: true, authProviders: [provider] });
+      user = await User.create({ email, ...candidate, role, accountTier: role === 'vendor' ? 'vendor' : 'individual', isVerified: true, authProviders: [provider] });
     } else {
       if (user.isBanned) return res.status(403).json({ error: 'This account has been suspended.' });
       if (!user.isVerified) { user.isVerified = true; clearOtp(user); }
@@ -216,6 +231,7 @@ router.post('/oauth/:provider', async (req, res) => {
     }
     res.json(await issueSession(user));
   } catch (error) {
+    console.warn('[auth] OAuth token verification failed:', { provider, code: error?.code, claim: error?.claim, message: error?.message });
     if (error?.code === 'ERR_JWT_EXPIRED') return res.status(401).json({ error: 'Provider sign-in expired. Please try again.' });
     return res.status(401).json({ error: 'Could not verify sign-in with this provider.' });
   }
@@ -231,6 +247,8 @@ router.get('/me', requireAuth, (req, res) => res.json({ user: publicUser(req.use
 router.post('/me/email-change', requireAuth, async (req, res) => {
   const { email: rawEmail } = z.object({ email: z.email().max(254) }).parse(req.body);
   const email = rawEmail.toLowerCase();
+  try { if (!(await hasMailDomain(email))) return res.status(400).json({ error: 'That email domain cannot receive mail. Check the address and try again.' }); }
+  catch { return res.status(503).json({ error: 'Email domain verification is temporarily unavailable. Please try again shortly.' }); }
   if (email === req.user.email.toLowerCase()) return res.status(400).json({ error: 'This is already your current email address.' });
   if (await User.exists({ email, _id: { $ne: req.user.id } })) return res.status(409).json({ error: 'An account with this email already exists.' });
 
@@ -282,28 +300,74 @@ router.post('/me/email-change/verify', requireAuth, async (req, res) => {
   res.json({ user: publicUser(user) });
 });
 
+const savedAddressInputSchema = z.object({
+  label: z.enum(['home', 'work', 'other']),
+  customName: z.string().trim().max(40).optional().default(''),
+  localityName: z.string().trim().min(1).max(120),
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+});
+
 router.patch('/me', requireAuth, async (req, res) => {
   const schema = z.object({
     location: z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180), localityName: z.string().trim().max(120).optional() }).optional(),
+    activeAddressLabel: z.enum(['gps', 'home', 'work', 'other']).optional(),
+    savedAddresses: z.array(savedAddressInputSchema).max(3).optional(),
     radiusPreference: z.number().int().min(1).max(10).optional(),
     username: z.string().trim().min(3).max(24).regex(/^[a-zA-Z0-9._]+$/, 'Username may contain letters, numbers, dots and underscores.').optional(),
     avatarUrl: z.union([z.url().max(2048), z.literal('')]).optional(),
-  }).refine(value => Object.keys(value).length > 0, 'Provide a location or radius preference.');
+  }).refine(value => Object.keys(value).length > 0, 'Provide at least one profile change.');
   const patch = schema.parse(req.body);
-  if (patch.username && await usernameExists(patch.username, req.user.id)) return res.status(409).json({ error: 'That username is already taken. Try another one.' });
+  const usernameChanged = Boolean(patch.username && patch.username !== req.user.username);
+  const usernameCooldownMs = 60 * 24 * 60 * 60 * 1000;
+  if (usernameChanged && req.user.usernameChangedAt && Date.now() - req.user.usernameChangedAt.getTime() < usernameCooldownMs) {
+    const nextAllowedAt = new Date(req.user.usernameChangedAt.getTime() + usernameCooldownMs);
+    return res.status(429).json({ code: 'USERNAME_CHANGE_COOLDOWN', error: `You can change your username again on ${nextAllowedAt.toISOString()}.`, usernameChangeAvailableAt: nextAllowedAt });
+  }
+  if (usernameChanged && await usernameExists(patch.username, req.user.id)) return res.status(409).json({ error: 'That username is already taken. Try another one.' });
   if (patch.avatarUrl) {
     let pathname = '';
     try { pathname = new URL(patch.avatarUrl).pathname; } catch { return res.status(400).json({ error: 'Choose a profile photo uploaded from this account.' }); }
     const id = escapeRegex(String(req.user.id));
     if (!new RegExp(`(?:/bartershelf/${id}/|/uploads/${id}/)`).test(pathname)) return res.status(400).json({ error: 'Choose a profile photo uploaded from this account.' });
   }
+  if (patch.savedAddresses) {
+    const byLabel = new Map();
+    for (const addr of patch.savedAddresses) byLabel.set(addr.label, addr);
+    patch.savedAddresses = [...byLabel.values()];
+  }
   const update = { $set: { ...patch } };
   if (patch.username) update.$set.usernameKey = usernameKey(patch.username);
+  if (usernameChanged) update.$set.usernameChangedAt = new Date();
   const previousAvatar = req.user.avatarUrl;
-  const user = await User.findByIdAndUpdate(req.user.id, update, { new: true, runValidators: true });
+  const user = usernameChanged
+    ? await User.findOneAndUpdate({ _id: req.user.id, $or: [{ usernameChangedAt: null }, { usernameChangedAt: { $lte: new Date(Date.now() - usernameCooldownMs) } }] }, update, { new: true, runValidators: true })
+    : await User.findByIdAndUpdate(req.user.id, update, { new: true, runValidators: true });
+  if (!user && usernameChanged) return res.status(429).json({ code: 'USERNAME_CHANGE_COOLDOWN', error: 'Your username was changed recently. You can change it again after 60 days.' });
   if (patch.avatarUrl !== undefined && previousAvatar && patch.avatarUrl !== previousAvatar) {
     deleteListingImages([previousAvatar], req.user.id).catch(error => console.warn('Could not remove replaced profile photo:', error.message));
   }
+  res.json({ user: publicUser(user) });
+});
+
+router.put('/me/addresses', requireAuth, async (req, res) => {
+  const input = savedAddressInputSchema.parse(req.body);
+  const existing = (req.user.savedAddresses ?? []).filter(item => item.label !== input.label);
+  existing.push(input);
+  const update = { savedAddresses: existing };
+  if (req.user.activeAddressLabel === input.label || !req.user.location) {
+    update.location = { latitude: input.latitude, longitude: input.longitude, localityName: input.localityName };
+  }
+  const user = await User.findByIdAndUpdate(req.user.id, { $set: update }, { new: true, runValidators: true });
+  res.json({ user: publicUser(user) });
+});
+
+router.delete('/me/addresses/:label', requireAuth, async (req, res) => {
+  const label = z.enum(['home', 'work', 'other']).parse(req.params.label);
+  const existing = (req.user.savedAddresses ?? []).filter(item => item.label !== label);
+  const update = { savedAddresses: existing };
+  if (req.user.activeAddressLabel === label) update.activeAddressLabel = 'gps';
+  const user = await User.findByIdAndUpdate(req.user.id, { $set: update }, { new: true, runValidators: true });
   res.json({ user: publicUser(user) });
 });
 

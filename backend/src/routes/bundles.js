@@ -30,9 +30,9 @@ router.post('/bundle-match', requireAuth, async (req, res) => {
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return res.status(400).json({ error: 'Set your neighborhood location or provide latitude and longitude.' });
   const radiusKm = input.radius ?? req.user.radiusPreference ?? 3;
   const usersBlockingMe = await User.distinct('_id', { blockedUsers: req.user.id });
-  const excludedOwners = [...new Set([...(req.user.blockedUsers ?? []).map(String), ...usersBlockingMe.map(String)])];
+  const excludedOwners = [...new Set([String(req.user.id), ...(req.user.blockedUsers ?? []).map(String), ...usersBlockingMe.map(String)])];
   const candidates = await Listing.find({ status: 'active', ownerId: { $nin: excludedOwners }, location: { $near: { $geometry: { type: 'Point', coordinates: [longitude, latitude] }, $maxDistance: radiusKm * 1000 } } })
-    .populate('ownerId', 'username avatarUrl role vendorVerified location')
+    .populate('ownerId', 'username avatarUrl role accountTier vendorVerified location')
     .limit(500).lean();
   const byOwner = new Map();
   for (const listing of candidates) {
@@ -54,7 +54,7 @@ router.post('/bundle-match', requireAuth, async (req, res) => {
       if (best) { selected.push({ requestedItem: request, listing: best.listing, score: best.score }); usedListingIds.add(String(best.listing._id)); }
     }
     const coordinates = group.listings[0].location.coordinates;
-    return { seller: { id: group.owner._id, username: group.owner.username, avatarUrl: group.owner.avatarUrl, role: group.owner.role, vendorVerified: group.owner.vendorVerified }, overlap: selected.length, requestedCount: input.requestedItems.length, matchPercent: Math.round(selected.length / input.requestedItems.length * 100), distanceKm: haversineKm(latitude, longitude, coordinates[1], coordinates[0]), matchedItems: selected };
+    return { seller: { id: group.owner._id, username: group.owner.username, avatarUrl: group.owner.avatarUrl, role: group.owner.role, accountTier: group.owner.accountTier ?? (group.owner.role === 'vendor' ? 'vendor' : 'individual'), vendorVerified: group.owner.vendorVerified }, overlap: selected.length, requestedCount: input.requestedItems.length, matchPercent: Math.round(selected.length / input.requestedItems.length * 100), distanceKm: haversineKm(latitude, longitude, coordinates[1], coordinates[0]), matchedItems: selected };
   }).filter(match => match.overlap > 0).sort((a, b) => b.overlap - a.overlap || b.matchPercent - a.matchPercent || a.distanceKm - b.distanceKm).slice(0, 10);
   res.json({ matches, radiusKm, requestedCount: input.requestedItems.length });
 });

@@ -12,6 +12,16 @@ const messageSchema = new mongoose.Schema({
     status: { type: String, enum: ['pending', 'accepted', 'rejected'], default: 'pending' },
     transactionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Transaction' },
   },
+  attachment: {
+    type: { type: String, enum: ['image', 'document', 'live_location', 'safe_zone', 'handover'] },
+    url: { type: String, trim: true, maxlength: 2048 },
+    fileName: { type: String, trim: true, maxlength: 160 },
+    label: { type: String, trim: true, maxlength: 240 },
+    latitude: { type: Number, min: -90, max: 90 },
+    longitude: { type: Number, min: -180, max: 180 },
+    status: { type: String, enum: ['pending', 'agreed', 'declined', 'complete'], default: 'pending' },
+    confirmedBy: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], default: [] },
+  },
   isReported: { type: Boolean, default: false },
 }, { timestamps: { createdAt: true, updatedAt: false }, versionKey: false });
 messageSchema.index({ chatId: 1, createdAt: 1 });

@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 const chatSchema = new mongoose.Schema({
   listingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Listing', required: true },
   participants: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], required: true, validate: v => v.length === 2 },
+  archivedBy: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], default: [] },
   initiatorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', index: true },
   participantKey: { type: String, select: false },
   lastMessage: { type: String, trim: true, maxlength: 1000, default: '' },

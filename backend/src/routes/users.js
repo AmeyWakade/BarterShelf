@@ -34,6 +34,22 @@ router.delete('/account', requireAuth, async (req, res) => {
   res.json({ message: 'Your account and associated BarterShelf data have been deleted.' });
 });
 
+router.patch('/vendor-profile', requireAuth, async (req, res) => {
+  if (req.user.role !== 'vendor' && req.user.accountTier !== 'vendor') return res.status(403).json({ error: 'An active vendor account is required to update a storefront.' });
+  const parsed = z.object({
+    shopName: z.string().trim().min(2).max(100).optional(),
+    businessHours: z.string().trim().max(500).optional(),
+    category: z.string().trim().max(60).optional(),
+    isOpenNow: z.boolean().optional(),
+    addressLabel: z.string().trim().max(160).optional(),
+  }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Enter valid storefront details.' });
+  const updates = Object.fromEntries(Object.entries(parsed.data).map(([key, value]) => [`vendorProfile.${key}`, value]));
+  if (!Object.keys(updates).length) return res.status(400).json({ error: 'Add at least one storefront detail.' });
+  const user = await User.findByIdAndUpdate(req.user.id, { $set: updates }, { new: true, runValidators: true }).select('vendorProfile');
+  res.json({ vendorProfile: user.vendorProfile });
+});
+
 router.post('/block', requireAuth, async (req, res) => {
   const { userId } = z.object({ userId: objectId }).parse(req.body);
   if (userId.toLowerCase() === req.user.id.toLowerCase()) return res.status(400).json({ error: 'You cannot block your own account.' });
@@ -81,15 +97,15 @@ router.delete('/push-token', requireAuth, async (req, res) => {
 // deletes an account based on an unauthenticated email address alone.
 router.post('/deletion-requests', deletionRequestLimiter, async (req, res) => {
   const { email } = z.object({ email: z.email().max(254) }).parse(req.body);
-  await saveDeletionRequest(email);
-  res.status(202).json({ message: 'If an account matches, your deletion request has been received for identity verification.' });
+  const request = await saveDeletionRequest(email);
+  res.status(202).json({ requestId: String(request._id), message: 'Your deletion request has been received for identity verification.' });
 });
 
 router.post('/deletion-requests/web', deletionRequestLimiter, async (req, res) => {
   const parsed = z.object({ email: z.email().max(254) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).type('html').send('<!doctype html><meta name="viewport" content="width=device-width"><h1>Invalid email</h1><p>Enter a valid account email and try again.</p><a href="/delete-account">Back</a>');
-  await saveDeletionRequest(parsed.data.email);
-  res.status(202).type('html').send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Request received</title><main style="font:16px/1.6 system-ui;max-width:600px;margin:40px auto;padding:20px"><h1>Request received</h1><p>If an account matches, your request is queued for identity verification. Submitting this form does not immediately delete an account.</p><a href="/privacy-policy">Privacy policy</a></main>');
+  const request = await saveDeletionRequest(parsed.data.email);
+  res.status(202).type('html').send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Request received</title><main style="font:16px/1.6 system-ui;max-width:600px;margin:40px auto;padding:20px"><h1>Request received</h1><p>Your request is queued for identity verification. Submitting this form does not immediately delete an account.</p><p>Request ID: <strong>${String(request._id)}</strong></p><a href="/privacy-policy">Privacy policy</a></main>`);
 });
 
 export default router;

@@ -104,10 +104,16 @@ router.patch('/:id/complete', requireAuth, async (req, res) => {
     await session.withTransaction(async () => {
       transaction = await Transaction.findOne({ _id: req.params.id, sellerId: req.user.id, status: 'approved' }).session(session);
       if (!transaction) throw Object.assign(new Error('Approved pickup not found.'), { status: 404 });
-      const terminalListingStatus = transaction.type === 'rental' ? 'rented' : 'sold';
-      const listing = await Listing.findOneAndUpdate({ _id: transaction.listingId, status: { $in: ['active', 'reserved'] } }, { status: terminalListingStatus }, { new: true, session });
+      const listing = await Listing.findOne({ _id: transaction.listingId, status: { $in: ['active', 'reserved'] } }).session(session);
       if (!listing) throw Object.assign(new Error('Listing status changed before completion.'), { status: 409 });
-      if (transaction.type !== 'rental') imageUrls = [...listing.images];
+      if (transaction.type === 'sale' && (listing.stockQuantity ?? 1) > 1) {
+        listing.stockQuantity -= 1;
+        listing.status = 'active';
+      } else {
+        listing.status = transaction.type === 'rental' ? 'rented' : 'sold';
+        if (transaction.type !== 'rental') imageUrls = [...listing.images];
+      }
+      await listing.save({ session });
       transaction.status = 'completed';
       transaction.completedAt = new Date();
       await transaction.save({ session });

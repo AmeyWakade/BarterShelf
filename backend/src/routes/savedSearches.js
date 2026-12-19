@@ -31,10 +31,22 @@ router.post('/', requireAuth, async (req, res) => {
 
 router.patch('/:id', requireAuth, async (req, res) => {
   if (!idSchema.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid saved search id.' });
-  const parsed = z.object({ active: z.boolean() }).safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: 'Provide an active setting.' });
-  const search = await SavedSearch.findOneAndUpdate({ _id: req.params.id, userId: req.user.id }, { $set: parsed.data }, { new: true });
+  const parsed = z.object({ active: z.boolean().optional(), query: z.string().trim().max(80).optional(), category: z.string().trim().max(60).optional(), maxDistance: z.number().min(1).max(10).optional(), location: locationSchema.optional() }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Provide valid saved search changes.' });
+  const search = await SavedSearch.findOne({ _id: req.params.id, userId: req.user.id });
   if (!search) return res.status(404).json({ error: 'Saved search not found.' });
+  const update = parsed.data;
+  const nextQuery = update.query ?? search.query;
+  const nextCategory = update.category ?? search.category;
+  if (update.query !== undefined || update.category !== undefined) {
+    if (nextQuery.length < 2 && !nextCategory) return res.status(400).json({ error: 'Enter a search phrase or select a category.' });
+    search.query = nextQuery; search.category = nextCategory;
+  }
+  if (update.maxDistance !== undefined) search.maxDistance = update.maxDistance;
+  if (update.active !== undefined) search.active = update.active;
+  if (update.location) search.location = { type: 'Point', coordinates: [update.location.longitude, update.location.latitude] };
+  try { await search.save(); }
+  catch (error) { if (error?.code === 11000) return res.status(409).json({ error: 'A saved search with those filters already exists.' }); throw error; }
   res.json({ search: serialize(search.toObject()) });
 });
 
